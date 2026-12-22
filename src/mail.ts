@@ -25,7 +25,7 @@ export async function getSmtpConfig(db: D1Database): Promise<SmtpConfig | null> 
     security,
     user: s.smtp_user.trim(),
     pass: s.smtp_pass,
-    fromName: s.smtp_from_name || 'BDrive 商务网盘',
+    fromName: s.smtp_from_name || 'Sixteen网盘',
   };
 }
 
@@ -181,7 +181,7 @@ function layout(brand: string, title: string, body: string, url = '/'): string {
           ${body}
         </td></tr>
         <tr><td style="padding:0 28px 28px;">
-          <a href="${link}" style="display:inline-block;background:linear-gradient(135deg,#3b82f6,#8b5cf6);color:#fff;text-decoration:none;font-weight:600;padding:12px 26px;border-radius:10px;">打开 BDrive</a>
+          <a href="${link}" style="display:inline-block;background:linear-gradient(135deg,#3b82f6,#8b5cf6);color:#fff;text-decoration:none;font-weight:600;padding:12px 26px;border-radius:10px;">打开 Sixteen网盘</a>
         </td></tr>
         <tr><td style="padding:18px 28px;border-top:1px solid #2a3563;color:#7e8bb5;font-size:12px;line-height:1.7;">
           这是一封由 ${brand} 自动发送的邮件，请勿直接回复。如非本人操作，请忽略本邮件或联系客服。
@@ -198,7 +198,7 @@ export function passwordCodeEmail(brand: string, code: string): string {
     <div style="text-align:center;margin:8px 0 22px;">
       <span style="display:inline-block;font-size:34px;font-weight:800;letter-spacing:10px;color:#fff;background:rgba(99,102,241,.18);border:1px solid #4b57a8;border-radius:12px;padding:14px 22px 14px 32px;">${code}</span>
     </div>
-    <p style="line-height:1.8;margin:0;color:#9fb0d4;font-size:13px;">验证码 ${CODE_TTL_MIN} 分钟内有效，请勿泄露给任何人。BDrive 工作人员不会向你索取验证码。</p>`;
+    <p style="line-height:1.8;margin:0;color:#9fb0d4;font-size:13px;">验证码 ${CODE_TTL_MIN} 分钟内有效，请勿泄露给任何人。Sixteen网盘 工作人员不会向你索取验证码。</p>`;
   return layout(brand, '修改密码验证码', body, '/drive.html');
 }
 
