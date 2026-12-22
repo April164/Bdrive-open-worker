@@ -459,7 +459,7 @@ async function renderSettings() {
             <option value="starttls" ${s.smtp_security === 'starttls' ? 'selected' : ''}>STARTTLS（端口 587）</option>
           </select>
         </div>
-        <div><label>发信人名称</label><input id="set-smtp_from_name" value="${esc(s.smtp_from_name)}" placeholder="BDrive 商务网盘" /></div>
+        <div><label>发信人名称</label><input id="set-smtp_from_name" value="${esc(s.smtp_from_name)}" placeholder="Sixteen网盘" /></div>
       </div>
       <div class="grid-2">
         <div><label>发信邮箱（账号）</label><input id="set-smtp_user" type="email" value="${esc(s.smtp_user)}" placeholder="yourname@qq.com" /></div>
