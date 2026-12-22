@@ -14,12 +14,41 @@ let PAGE_SIZE = Number(localStorage.getItem(SIZE_KEY));
 if (!PAGE_SIZE_OPTIONS.includes(PAGE_SIZE)) PAGE_SIZE = 15;
 let PAGE = 1;
 
+let ACTIVE_TAB = 'files';
+
 async function init() {
-  ME = await renderNav('drive');
+  ME = await renderNav('drive', switchTab);
   if (!ME) return;
   bindToolbar();
+  bindUnifiedPanels();
   document.addEventListener('click', closeAllCardMenus);
   await loadFolder(null);
+  const initialTab = (location.hash || '').replace('#', '');
+  switchTab(['files', 'shares', 'overview', 'settings'].includes(initialTab) ? initialTab : 'files', false);
+  window.addEventListener('hashchange', () => {
+    const h = (location.hash || '').replace('#', '');
+    if (['files', 'shares', 'overview', 'settings'].includes(h) && h !== ACTIVE_TAB) {
+      switchTab(h, false);
+    }
+  });
+}
+
+function switchTab(tab, updateHash = true) {
+  if (!['files', 'shares', 'overview', 'settings'].includes(tab)) tab = 'files';
+  ACTIVE_TAB = tab;
+  if (updateHash && location.hash !== '#' + tab) {
+    history.replaceState(null, '', '#' + tab);
+  }
+  document.querySelectorAll('#side-nav .side-item').forEach((b) =>
+    b.classList.toggle('active', b.dataset.tab === tab)
+  );
+  ['files', 'shares', 'overview', 'settings'].forEach((t) => {
+    const el = document.getElementById('panel-' + t);
+    if (el) el.hidden = t !== tab;
+  });
+  if (tab === 'shares') loadSharesPanel();
+  else if (tab === 'overview') loadOverviewPanel();
+  else if (tab === 'settings') loadSettingsPanel();
 }
 
 function bindToolbar() {
@@ -29,7 +58,6 @@ function bindToolbar() {
   document.getElementById('file-input').addEventListener('change', onPickFiles);
   document.getElementById('btn-folder').addEventListener('click', newFolder);
   document.getElementById('btn-refresh').addEventListener('click', () => loadFolder(STATE.parentId));
-  document.getElementById('btn-shares').addEventListener('click', myShares);
   document.getElementById('btn-up').addEventListener('click', goUp);
   document.querySelectorAll('#view-toggle .vt-btn').forEach((b) =>
     b.addEventListener('click', () => setView(b.dataset.view))
@@ -120,20 +148,16 @@ function allItems() {
 function renderQuota() {
   const q = STATE.data.quota;
   const usedMb = q.used_bytes / 1024 / 1024;
-  const pct = Math.min(100, (usedMb / q.quota_mb) * 100);
+  const pct = q.quota_mb > 0 ? Math.min(100, (usedMb / q.quota_mb) * 100) : 0;
   const cls = pct >= 98 ? 'full' : pct >= 80 ? 'warn' : '';
-  const expire = q.expires_at
-    ? `会员有效期至 ${fmtDate(q.expires_at)}`
-    : '免费版 · 升级享更大空间';
   document.getElementById('quota-card').innerHTML = `
-    <div class="flex" style="justify-content:space-between">
-      <strong>${esc(q.tier_name)}</strong>
-      <a href="/pricing.html" class="btn btn-sm btn-primary">升级会员</a>
+    <div class="side-quota-head">
+      <strong>存储空间</strong>
+      <span class="muted">${pct.toFixed(1)}%</span>
     </div>
     <div class="quota-bar ${cls}"><i style="width:${pct.toFixed(1)}%"></i></div>
-    <div class="small muted">${fmtBytes(q.used_bytes)} / ${fmtBytes(q.quota_mb * 1024 * 1024)}
-      · 单文件上限 ${fmtBytes(q.max_file_mb * 1024 * 1024)}</div>
-    <div class="small muted">${expire}</div>`;
+    <div class="small muted">${fmtBytes(q.used_bytes)} / ${fmtBytes(q.quota_mb * 1024 * 1024)}</div>
+    <div class="small muted">单文件上限 ${fmtBytes(q.max_file_mb * 1024 * 1024)}</div>`;
 }
 
 function renderBreadcrumbs() {
@@ -340,7 +364,9 @@ async function onPickFiles(e) {
     box = document.createElement('div');
     box.id = 'upload-box';
     box.className = 'card progress-box';
-    document.querySelector('.container').insertBefore(box, document.getElementById('list-card'));
+    const slot = document.getElementById('upload-slot');
+    if (slot) slot.appendChild(box);
+    else document.getElementById('panel-files').insertBefore(box, document.getElementById('list-card'));
   }
   const tasks = list.map((file) => createUploadTask(file, box));
   let uploadedCount = 0;
@@ -724,6 +750,201 @@ async function myShares() {
       } catch (e) { toast(e.message, 'error'); }
     }
   );
+}
+
+// ---------- 前后台一体化面板：分享管理 / 存储概览 / 账号与设置 ----------
+function bindUnifiedPanels() {
+  document.querySelectorAll('#side-nav .side-item').forEach((b) =>
+    b.addEventListener('click', () => switchTab(b.dataset.tab))
+  );
+  const rs = document.getElementById('btn-refresh-shares');
+  if (rs) rs.addEventListener('click', loadSharesPanel);
+  const ro = document.getElementById('btn-refresh-overview');
+  if (ro) ro.addEventListener('click', loadOverviewPanel);
+
+  const accForm = document.getElementById('account-form');
+  if (accForm) {
+    accForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const curPwd = document.getElementById('acc-cur-pwd').value;
+      const newUser = document.getElementById('acc-username').value.trim();
+      const newPwd = document.getElementById('acc-new-pwd').value;
+      const newPwd2 = document.getElementById('acc-new-pwd2').value;
+      if (!curPwd) return toast('请输入当前密码', 'error');
+      if (newUser.length < 2 || newUser.length > 64 || /\s/.test(newUser)) {
+        return toast('用户名需为 2-64 位且不含空格', 'error');
+      }
+      if (newPwd && newPwd !== newPwd2) return toast('两次输入的新密码不一致', 'error');
+      if (newPwd && (newPwd.length < 4 || newPwd.length > 100)) {
+        return toast('新密码长度需为 4-100 位', 'error');
+      }
+      const btn = document.getElementById('btn-save-account');
+      btn.disabled = true;
+      try {
+        const r = await api('/auth/account/update', {
+          method: 'POST',
+          body: {
+            current_password: curPwd,
+            new_username: newUser,
+            new_password: newPwd,
+          },
+        });
+        if (r.user) {
+          ME = r.user;
+          const acctEl = document.getElementById('nav-acct-text');
+          if (acctEl) acctEl.textContent = r.user.username || r.user.email;
+        }
+        document.getElementById('acc-cur-pwd').value = '';
+        document.getElementById('acc-new-pwd').value = '';
+        document.getElementById('acc-new-pwd2').value = '';
+        toast('账号密码已更新', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  const siteForm = document.getElementById('site-form');
+  if (siteForm) {
+    siteForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const siteName = document.getElementById('cfg-site-name').value.trim();
+      const quotaMb = parseInt(document.getElementById('cfg-quota-mb').value, 10);
+      const maxFileMb = parseInt(document.getElementById('cfg-max-file-mb').value, 10);
+      if (!siteName) return toast('网盘名称不能为空', 'error');
+      if (!Number.isFinite(quotaMb) || quotaMb < 1) return toast('总空间上限无效', 'error');
+      if (!Number.isFinite(maxFileMb) || maxFileMb < 1) return toast('单文件上限无效', 'error');
+      const btn = document.getElementById('btn-save-site');
+      btn.disabled = true;
+      try {
+        await api('/admin/settings', {
+          method: 'PUT',
+          body: {
+            settings: {
+              site_name: siteName,
+              smtp_from_name: siteName,
+              free_quota_mb: String(quotaMb),
+              free_max_file_mb: String(maxFileMb),
+            },
+          },
+        });
+        document.title = siteName;
+        const brandEl = document.getElementById('nav-brand-name');
+        if (brandEl) brandEl.textContent = siteName;
+        await loadFolder(STATE.parentId);
+        toast('系统配置已保存', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+}
+
+async function loadSharesPanel() {
+  const box = document.getElementById('shares-box');
+  if (!box) return;
+  box.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const r = await api('/drive/shares/list');
+    const shares = r.shares || [];
+    if (!shares.length) {
+      box.innerHTML = '<div class="empty"><div class="big">🔗</div>暂无分享记录，可在「我的文件」中对任意文件或文件夹点击分享</div>';
+      return;
+    }
+    box.innerHTML = `<div class="table-wrap"><table class="data">
+      <thead><tr><th>文件 / 文件夹</th><th>分享链接</th><th>提取码</th><th>有效期</th><th>下载次数</th><th>操作</th></tr></thead>
+      <tbody>${shares.map((s) => {
+        const url = location.origin + '/s/' + s.token;
+        return `<tr>
+          <td class="wrap"><strong>${esc(s.file_name)}</strong></td>
+          <td><a href="${esc(url)}" target="_blank">${esc(url)}</a></td>
+          <td>${s.passcode ? `<code>${esc(s.passcode)}</code>` : '<span class="muted">无</span>'}</td>
+          <td>${s.expires_at ? fmtDate(s.expires_at) : '永久有效'}</td>
+          <td>${s.downloads}${s.max_downloads != null ? ' / ' + s.max_downloads : ' 次'}</td>
+          <td>
+            <button type="button" class="btn-link" data-copy="${esc(url)}">复制链接</button>
+            ${s.passcode ? `<button type="button" class="btn-link" data-copy="${esc(s.passcode)}">复制提取码</button>` : ''}
+            <button type="button" class="btn-link danger" data-revoke="${s.id}">撤销</button>
+          </td>
+        </tr>`;
+      }).join('')}</tbody></table></div>`;
+
+    box.querySelectorAll('[data-copy]').forEach((b) =>
+      b.addEventListener('click', () => copyText(b.dataset.copy))
+    );
+    box.querySelectorAll('[data-revoke]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        try {
+          await api(`/drive/shares/${b.dataset.revoke}`, { method: 'DELETE' });
+          toast('已撤销分享', 'success');
+          await loadSharesPanel();
+          await loadFolder(STATE.parentId);
+        } catch (err) { toast(err.message, 'error'); }
+      })
+    );
+  } catch (e) {
+    box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+}
+
+async function loadOverviewPanel() {
+  const box = document.getElementById('overview-box');
+  if (!box) return;
+  box.innerHTML = '<div class="card"><div class="empty">加载中…</div></div>';
+  try {
+    const [stats, list] = await Promise.all([
+      api('/admin/stats'),
+      api('/drive/list', { query: { parent_id: '' } }),
+    ]);
+    const q = list.quota || (STATE.data && STATE.data.quota) || { quota_mb: 10240, max_file_mb: 10240, used_bytes: stats.storage_bytes || 0 };
+    const pct = q.quota_mb > 0 ? Math.min(100, ((stats.storage_bytes || 0) / (q.quota_mb * 1024 * 1024)) * 100) : 0;
+    box.innerHTML = `
+      <div class="stat-grid">
+        <div class="stat-card">
+          <div class="label">已用空间</div>
+          <div class="value">${fmtBytes(stats.storage_bytes || 0)}</div>
+          <div class="sub">上限 ${fmtBytes(q.quota_mb * 1024 * 1024)}（已用 ${pct.toFixed(1)}%）</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">单文件上传上限</div>
+          <div class="value">${fmtBytes(q.max_file_mb * 1024 * 1024)}</div>
+          <div class="sub">&gt; 50 MB 自动 R2 分片直传</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">文件总数</div>
+          <div class="value">${stats.files || 0}</div>
+          <div class="sub">含 ${stats.folders || 0} 个文件夹</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">有效分享</div>
+          <div class="value">${stats.active_shares || 0}</div>
+          <div class="sub">累计下载 ${stats.total_downloads || 0} 次</div>
+        </div>
+      </div>`;
+  } catch (e) {
+    box.innerHTML = `<div class="card"><div class="empty">${esc(e.message)}</div></div>`;
+  }
+}
+
+async function loadSettingsPanel() {
+  const userInput = document.getElementById('acc-username');
+  if (userInput && ME) userInput.value = ME.username || ME.email || 'admin';
+  try {
+    const r = await api('/admin/settings');
+    const s = r.settings || {};
+    const nameEl = document.getElementById('cfg-site-name');
+    const quotaEl = document.getElementById('cfg-quota-mb');
+    const maxEl = document.getElementById('cfg-max-file-mb');
+    if (nameEl) nameEl.value = s.site_name || 'Sixteen网盘';
+    if (quotaEl) quotaEl.value = s.free_quota_mb || '10240';
+    if (maxEl) maxEl.value = s.free_max_file_mb || '10240';
+  } catch (e) {
+    toast(e.message, 'error');
+  }
 }
 
 init();

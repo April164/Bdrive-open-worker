@@ -1,18 +1,5 @@
-// BDrive 前端公共库
+// Sixteen网盘 前端公共库
 const API = '/api';
-
-// 统一内页页脚（落地页与管理后台不注入）
-function injectSiteFooter() {
-  if (location.pathname.indexOf('/admin') === 0) return;
-  if (document.getElementById('site-footer')) return;
-  const f = document.createElement('footer');
-  f.id = 'site-footer';
-  f.className = 'site-footer';
-  f.innerHTML = '© 2026 · 由 <a href="https://opcgrow.org" target="_blank" rel="noopener noreferrer">opcgrow.org</a> 提供技术支持';
-  document.body.appendChild(f);
-}
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectSiteFooter);
-else injectSiteFooter();
 
 async function api(path, opts = {}) {
   const init = {
@@ -168,75 +155,41 @@ function maskAccount(v) {
   return v[0] + '***';
 }
 
-async function renderNav(active) {
+async function renderNav(active, onNavigateTab) {
   const me = await getMe();
   if (!me) { location.replace('/login.html'); return null; }
-  const links = [
-    { key: 'drive', href: '/drive.html', label: '我的网盘' },
-    { key: 'pricing', href: '/pricing.html', label: '会员升级' },
-    { key: 'orders', href: '/orders.html', label: '我的订单' },
-  ];
-  if (me.role === 'admin') links.push({ key: 'admin', href: '/admin/index.html', label: '管理后台' });
+  let siteName = 'Sixteen网盘';
+  try {
+    const s = await api('/auth/site');
+    if (s && s.site_name) siteName = s.site_name;
+  } catch {}
+  document.title = siteName;
+
   const nav = document.createElement('div');
   nav.className = 'nav';
   nav.innerHTML = `
-    <a class="nav-brand" href="/drive.html"><img class="logo" src="/icons/logo.svg" alt="Sixteen网盘" /><span>Sixteen网盘</span></a>
-    <button class="nav-toggle" id="nav-toggle" type="button" aria-label="打开菜单" aria-expanded="false" aria-controls="nav-collapse">
-      <span></span><span></span><span></span>
-    </button>
-    <div class="nav-collapse" id="nav-collapse">
-      <div class="nav-links">
-        ${links.map((l) => `<a href="${l.href}" class="${l.key === active ? 'active' : ''}">${l.label}</a>`).join('')}
-      </div>
-      <div class="nav-user">
-        <span class="badge badge-blue">${esc(me.tier_name || '免费版')}</span>
-        <span class="nav-acct">
-          <span class="email" id="nav-acct-text"></span>
-          <button type="button" class="nav-acct-eye" id="nav-acct-eye" aria-label="显示账号" title="显示账号"></button>
-        </span>
-        <button class="btn btn-sm" id="nav-pwd">改密码</button>
-        <button class="btn btn-sm" id="nav-logout">退出</button>
-      </div>
+    <a class="nav-brand" href="/drive.html#files" id="nav-brand-link">
+      <img class="logo" src="/icons/logo.svg" alt="${esc(siteName)}" />
+      <span id="nav-brand-name">${esc(siteName)}</span>
+    </a>
+    <div style="flex:1"></div>
+    <div class="nav-user">
+      <span class="nav-acct-simple">当前账号：<strong id="nav-acct-text">${esc(me.username || me.email || 'admin')}</strong></span>
+      <button class="btn btn-sm" id="nav-pwd" type="button">修改账密</button>
+      <button class="btn btn-sm" id="nav-logout" type="button">退出</button>
     </div>`;
   document.body.prepend(nav);
 
-  // 账号默认打码，点小眼睛才显示完整账号
-  const acctFull = me.name || me.email || '';
-  const acctText = nav.querySelector('#nav-acct-text');
-  const acctEye = nav.querySelector('#nav-acct-eye');
-  let acctShown = false;
-  const renderAcct = () => {
-    acctText.textContent = acctShown ? acctFull : maskAccount(acctFull);
-    acctEye.innerHTML = acctShown ? NAV_EYE_OFF : NAV_EYE;
-    acctEye.setAttribute('aria-label', acctShown ? '隐藏账号' : '显示账号');
-    acctEye.title = acctShown ? '隐藏账号' : '显示账号';
-    acctEye.classList.toggle('is-on', acctShown);
-  };
-  renderAcct();
-  acctEye.addEventListener('click', (e) => { e.stopPropagation(); acctShown = !acctShown; renderAcct(); });
-
-  // 移动端汉堡菜单
-  const toggleBtn = nav.querySelector('#nav-toggle');
-  const collapse = nav.querySelector('#nav-collapse');
-  const closeMenu = () => {
-    nav.classList.remove('nav-open');
-    toggleBtn.setAttribute('aria-expanded', 'false');
-    toggleBtn.setAttribute('aria-label', '打开菜单');
-  };
-  toggleBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const open = nav.classList.toggle('nav-open');
-    toggleBtn.setAttribute('aria-expanded', String(open));
-    toggleBtn.setAttribute('aria-label', open ? '关闭菜单' : '打开菜单');
+  nav.querySelector('#nav-brand-link').addEventListener('click', (e) => {
+    if (typeof onNavigateTab === 'function') {
+      e.preventDefault();
+      onNavigateTab('files');
+    }
   });
-  // 点击菜单项后收起
-  collapse.querySelectorAll('a').forEach((a) => a.addEventListener('click', closeMenu));
-  // 点击菜单外部收起
-  document.addEventListener('click', (e) => { if (!nav.contains(e.target)) closeMenu(); });
-  // 切回桌面宽屏时重置
-  window.addEventListener('resize', () => { if (window.innerWidth > 760) closeMenu(); });
-
-  nav.querySelector('#nav-pwd').addEventListener('click', openPasswordModal);
+  nav.querySelector('#nav-pwd').addEventListener('click', () => {
+    if (typeof onNavigateTab === 'function') onNavigateTab('settings');
+    else location.href = '/drive.html#settings';
+  });
   nav.querySelector('#nav-logout').addEventListener('click', async () => {
     try { await api('/auth/logout', { method: 'POST' }); } catch {}
     clearMe();
