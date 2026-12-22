@@ -92,6 +92,7 @@ function bindToolbar() {
   );
   document.getElementById('file-input').addEventListener('change', onPickFiles);
   document.getElementById('btn-folder').addEventListener('click', newFolder);
+  document.getElementById('btn-new-doc')?.addEventListener('click', newTextDocument);
   document.getElementById('btn-refresh').addEventListener('click', refreshCurrentFiles);
   document.getElementById('btn-up').addEventListener('click', goUp);
   document.getElementById('btn-batch-del').addEventListener('click', batchDeleteSelected);
@@ -154,6 +155,8 @@ function updateUpState() {
   if (subhead) subhead.hidden = !(searching || inSubfolder);
   const btnFolder = document.getElementById('btn-folder');
   if (btnFolder) btnFolder.hidden = !!STATE.category;
+  const btnDoc = document.getElementById('btn-new-doc');
+  if (btnDoc) btnDoc.hidden = !!STATE.category;
 }
 
 async function loadFolder(parentId) {
@@ -375,7 +378,7 @@ function renderList() {
       if (!f) return;
       el.querySelector('[data-act=open]').addEventListener('click', () => {
         if (f.kind === 'folder') loadFolder(f.id);
-        else doDownload(f);
+        else openSmartFileAction(f);
       });
       el.querySelector('[data-ctx]').addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -451,7 +454,7 @@ function renderList() {
       tr.querySelector('[data-act=open]').addEventListener('dblclick', (ev) => {
         ev.stopPropagation();
         closeCtxMenu();
-        if (f.kind === 'file') doDownload(f);
+        if (f.kind === 'file') openSmartFileAction(f);
       });
       tr.querySelector('[data-ctx]').addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -472,16 +475,36 @@ function closeAllCardMenus() {
   document.querySelectorAll('.file-list .fc-menu').forEach((m) => { m.hidden = true; });
 }
 
+const EDITABLE_TEXT_EXTS = new Set([
+  'txt', 'md', 'markdown', 'json', 'csv', 'xml', 'yaml', 'yml', 'toml',
+  'log', 'ini', 'conf', 'cfg', 'env', 'js', 'ts', 'css', 'html', 'htm', 'py', 'sh', 'sql',
+]);
+const PREVIEW_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif']);
+
+function isEditableText(name) { return EDITABLE_TEXT_EXTS.has(extOf(name)); }
+function isPreviewImage(name) { return PREVIEW_IMAGE_EXTS.has(extOf(name)); }
+function isPreviewPdf(name) { return extOf(name) === 'pdf'; }
+
+function openSmartFileAction(f) {
+  if (isEditableText(f.name)) return openTextEditorModal(f);
+  if (isPreviewImage(f.name) || isPreviewPdf(f.name)) return openMediaPreviewModal(f);
+  return doDownload(f);
+}
+
 // ---------- 右键 / 点击浮层上下文菜单 ----------
 function openCtxMenu(f, x, y) {
   const menu = document.getElementById('ctx-menu');
   if (!menu) return;
   const isFile = f.kind === 'file';
+  const canEdit = isFile && isEditableText(f.name);
+  const canPreview = isFile && (isPreviewImage(f.name) || isPreviewPdf(f.name));
   menu.innerHTML = `
     <div class="ctx-head">
       <span class="ctx-head-name" title="${esc(f.name)}">${esc(f.name)}</span>
       <button type="button" class="ctx-close" data-close>✕</button>
     </div>
+    ${canEdit ? '<button type="button" class="ctx-item" data-act="edit"><span>📝</span><span>在线编辑</span></button>' : ''}
+    ${canPreview ? '<button type="button" class="ctx-item" data-act="preview"><span>👁️</span><span>在线预览</span></button>' : ''}
     <button type="button" class="ctx-item" data-act="rename"><span>✏️</span><span>重命名</span></button>
     ${isFile ? '<button type="button" class="ctx-item" data-act="dl"><span>⬇</span><span>下载</span></button>' : ''}
     ${isFile ? '<button type="button" class="ctx-item" data-act="versions"><span>🗂️</span><span>历史版本</span></button>' : ''}
@@ -495,7 +518,7 @@ function openCtxMenu(f, x, y) {
   menu.style.left = '0px';
   menu.style.top = '0px';
   const mw = menu.offsetWidth || 220;
-  const mh = menu.offsetHeight || 320;
+  const mh = menu.offsetHeight || 340;
   const left = Math.max(10, Math.min(x, window.innerWidth - mw - 12));
   const top = Math.max(10, Math.min(y, window.innerHeight - mh - 12));
   menu.style.left = left + 'px';
@@ -507,7 +530,9 @@ function openCtxMenu(f, x, y) {
       e.stopPropagation();
       const act = b.dataset.act;
       closeCtxMenu();
-      if (act === 'dl') doDownload(f);
+      if (act === 'edit') openTextEditorModal(f);
+      else if (act === 'preview') openMediaPreviewModal(f);
+      else if (act === 'dl') doDownload(f);
       else if (act === 'rename') renameItem(f);
       else if (act === 'move') moveItem(f);
       else if (act === 'detail') openDetailModal(f);
@@ -517,6 +542,149 @@ function openCtxMenu(f, x, y) {
       else if (act === 'del') deleteItem(f);
     });
   });
+}
+
+// ---------- 在线文档编辑器（保存后原分享/直连链接保持不变） ----------
+async function openTextEditorModal(f) {
+  const m = openModal(`
+    <div class="editor-head">
+      <h3 style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📝 在线编辑 · ${esc(f.name)}</h3>
+      <span class="small muted" id="ed-meta">加载中…</span>
+    </div>
+    <div class="editor-tip">保存后原分享链接与直连链接保持不变，旧内容自动归档至「历史版本」（快捷键 Ctrl + S 保存）</div>
+    <textarea id="ed-area" class="editor-textarea" spellcheck="false" placeholder="加载文档内容…" disabled></textarea>
+    <div class="modal-foot">
+      ${f.share_token ? `<button type="button" class="btn" id="ed-copy-direct">复制直链</button>` : ''}
+      <button type="button" class="btn" id="ed-close">关闭</button>
+      <button type="button" class="btn" id="ed-save" disabled>保存</button>
+      <button type="button" class="btn btn-primary" id="ed-save-close" disabled>保存并关闭</button>
+    </div>`, true);
+  m.classList.add('modal-xl');
+
+  const ta = m.querySelector('#ed-area');
+  const meta = m.querySelector('#ed-meta');
+  const btnSave = m.querySelector('#ed-save');
+  const btnSaveClose = m.querySelector('#ed-save-close');
+  const btnCopy = m.querySelector('#ed-copy-direct');
+  if (btnCopy && f.share_token) {
+    btnCopy.onclick = () => copyText(`${location.origin}/d/${f.share_token}/${encodeURIComponent(f.name)}`);
+  }
+  m.querySelector('#ed-close').onclick = closeModal;
+
+  const updateStats = () => {
+    const val = ta.value;
+    const lines = val ? val.split('\n').length : 0;
+    const bytes = new TextEncoder().encode(val).byteLength;
+    meta.textContent = `UTF-8 · ${lines} 行 · ${fmtBytes(bytes)}`;
+  };
+
+  let saving = false;
+  const doSave = async (closeAfter) => {
+    if (saving) return;
+    saving = true;
+    btnSave.disabled = true;
+    btnSaveClose.disabled = true;
+    try {
+      await api(`/drive/${f.id}/content`, { method: 'PUT', body: { content: ta.value } });
+      toast('已保存（原分享链接与直连链接不变）', 'success');
+      await refreshCurrentFiles();
+      if (closeAfter) closeModal();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      saving = false;
+      if (document.body.contains(btnSave)) {
+        btnSave.disabled = false;
+        btnSaveClose.disabled = false;
+      }
+    }
+  };
+
+  btnSave.onclick = () => doSave(false);
+  btnSaveClose.onclick = () => doSave(true);
+
+  ta.addEventListener('input', updateStats);
+  ta.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      doSave(false);
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      const s = ta.selectionStart, end = ta.selectionEnd;
+      ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(end);
+      ta.selectionStart = ta.selectionEnd = s + 2;
+      updateStats();
+    }
+  });
+
+  try {
+    const r = await api(`/drive/${f.id}/content`);
+    ta.value = r.content ?? '';
+    ta.disabled = false;
+    btnSave.disabled = false;
+    btnSaveClose.disabled = false;
+    updateStats();
+    ta.focus();
+  } catch (e) {
+    meta.textContent = '加载失败';
+    ta.placeholder = e.message;
+    toast(e.message, 'error');
+  }
+}
+
+// ---------- 站内图片 / PDF 在线预览弹窗 ----------
+function openMediaPreviewModal(f) {
+  const url = `${API}/drive/${f.id}/preview?t=${Date.now()}`;
+  const isPdf = isPreviewPdf(f.name);
+  const m = openModal(`
+    <h3>👁️ 在线预览 · ${esc(f.name)}</h3>
+    <div class="preview-stage">
+      ${isPdf
+        ? `<iframe src="${esc(url)}" class="preview-pdf" title="${esc(f.name)}"></iframe>`
+        : `<img src="${esc(url)}" alt="${esc(f.name)}" class="preview-img" />`}
+    </div>
+    <div class="modal-foot">
+      <a class="btn" href="${esc(url)}" target="_blank">新窗口打开</a>
+      <button type="button" class="btn" id="pv-dl">⬇ 下载</button>
+      <button type="button" class="btn btn-primary" id="pv-close">关闭</button>
+    </div>`, true);
+  m.classList.add('modal-xl');
+  m.querySelector('#pv-dl').onclick = () => doDownload(f);
+  m.querySelector('#pv-close').onclick = closeModal;
+}
+
+// ---------- 新建文本文档 ----------
+function newTextDocument() {
+  const m = openModal(`
+    <h3>📝 新建文档</h3>
+    <label>文档名称（默认 .txt，可填 .md / .json / .ini 等）</label>
+    <input type="text" id="doc-name" placeholder="例如：说明.txt 或 笔记.md" autofocus />
+    <label>初始内容（选填）</label>
+    <textarea id="doc-content" rows="6" placeholder="创建后也可随时在线编辑"></textarea>
+    <div class="modal-foot">
+      <button class="btn" id="m-cancel" type="button">取消</button>
+      <button class="btn btn-primary" id="m-ok" type="button">创建并编辑</button>
+    </div>`);
+  m.querySelector('#m-cancel').onclick = closeModal;
+  const nameIn = m.querySelector('#doc-name');
+  const submit = async () => {
+    const name = nameIn.value.trim();
+    if (!name) return toast('文档名称不能为空', 'error');
+    const content = m.querySelector('#doc-content').value;
+    try {
+      const r = await api('/drive/text', {
+        method: 'POST',
+        body: { name, parent_id: STATE.parentId, content },
+      });
+      closeModal();
+      toast('文档已创建', 'success');
+      await loadFolder(STATE.parentId);
+      if (r.file) openTextEditorModal(r.file);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  m.querySelector('#m-ok').onclick = submit;
+  nameIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  setTimeout(() => nameIn.focus(), 50);
 }
 function closeCtxMenu() {
   const menu = document.getElementById('ctx-menu');
@@ -621,7 +789,7 @@ function openShareCreateModal(f) {
       </div>
       <div class="mode-card ${isFolder ? 'disabled' : ''}" data-mode="direct" style="${isFolder ? 'opacity:.45;cursor:not-allowed' : ''}">
         <div class="mode-card-title"><span>⬇</span><span>直连链接</span></div>
-        <div class="mode-card-desc">${isFolder ? '仅单文件支持直连下载' : '直接下载文件的地址，可复制到浏览器或下载工具'}</div>
+        <div class="mode-card-desc">${isFolder ? '仅单文件支持直连访问' : '图片/文档浏览器直接打开浏览，复制到下载工具直接下载'}</div>
       </div>
     </div>
     <div class="grid-2">
