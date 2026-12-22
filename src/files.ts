@@ -51,36 +51,24 @@ export async function getActivePlan(
 }
 
 export async function getQuotaInfo(db: D1Database, user: UserRow): Promise<QuotaInfo> {
-  const freeQuota = parseInt((await getSetting(db, 'free_quota_mb', '1024')) || '1024', 10);
-  const freeMax = parseInt((await getSetting(db, 'free_max_file_mb', '100')) || '100', 10);
+  const defaultQuota = parseInt((await getSetting(db, 'free_quota_mb', '10240')) || '10240', 10);
+  const defaultMax = parseInt((await getSetting(db, 'free_max_file_mb', '10240')) || '10240', 10);
   const usedRow = await first<{ s: number }>(
     db,
     "SELECT COALESCE(SUM(size),0) AS s FROM files WHERE user_id = ? AND kind = 'file'",
     [user.id]
   );
-  const active = isMembershipActive(user);
-  const plan = active
-    ? await first<PlanRow>(db, 'SELECT * FROM membership_plans WHERE key = ? AND status = 1', [
-        user.membership_tier,
-      ])
-    : null;
 
-  let quotaMb = freeQuota;
-  let maxFileMb = freeMax;
-  let tierName = '免费版';
-  if (plan) {
-    quotaMb = plan.storage_quota_mb;
-    maxFileMb = plan.max_file_mb;
-    tierName = plan.name;
-  }
-  if (user.quota_override_mb != null && user.quota_override_mb >= 0) {
+  let quotaMb = Number.isFinite(defaultQuota) && defaultQuota > 0 ? defaultQuota : 10240;
+  const maxFileMb = Number.isFinite(defaultMax) && defaultMax > 0 ? defaultMax : 10240;
+  if (user.quota_override_mb != null && user.quota_override_mb > 0) {
     quotaMb = user.quota_override_mb;
   }
   return {
-    tier: plan ? plan.key : 'free',
-    tierName,
-    expiresAt: active ? user.membership_expires_at : null,
-    active,
+    tier: 'personal',
+    tierName: '',
+    expiresAt: null,
+    active: true,
     quotaMb,
     maxFileMb,
     usedBytes: usedRow?.s ?? 0,
