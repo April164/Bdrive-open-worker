@@ -198,19 +198,20 @@ async function renderNav(active, onNavigateTab) {
   return me;
 }
 
-/* ---------- 分片/直传上传（小文件直传，>50MB 自动 R2 分片突破 100MB 限制，带进度与取消） ---------- */
-const MULTIPART_THRESHOLD = 50 * 1024 * 1024; // 50 MB 以上走分片上传
+/* ---------- 分片/直传上传（>10MB 自动 R2 分片，支持暂停/续传、实时分片进度与取消） ---------- */
+const MULTIPART_THRESHOLD = 10 * 1024 * 1024; // 10 MB 以上走 R2 分片上传，支持暂停/继续与多 GB 文件
 
-function makeAbortError() {
-  const err = new Error('已取消上传');
-  err.aborted = true;
+function makeAbortError(paused = false) {
+  const err = new Error(paused ? '已暂停上传' : '已取消上传');
+  err.aborted = !paused;
+  err.paused = paused;
   return err;
 }
 
 function xhrPut(url, body, { onProgress, signal } = {}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
-      reject(makeAbortError());
+      reject(makeAbortError(!!signal._paused));
       return;
     }
     const xhr = new XMLHttpRequest();
@@ -236,51 +237,60 @@ function xhrPut(url, body, { onProgress, signal } = {}) {
     };
     xhr.onabort = () => {
       cleanup();
-      reject(makeAbortError());
+      reject(makeAbortError(!!(signal && signal._paused)));
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     xhr.send(body);
   });
 }
 
-async function uploadFile({ file, parentId, onProgress, signal }) {
-  if (signal && signal.aborted) throw makeAbortError();
+function abortMultipartSession(session) {
+  if (!session || !session.uploadId || !session.key || session.completed) return;
+  const { uploadId, key } = session;
+  session.uploadId = null;
+  api('/drive/upload/multipart/abort', {
+    method: 'POST',
+    body: { upload_id: uploadId, key },
+  }).catch(() => {});
+}
+
+async function uploadFile({ file, parentId, onProgress, onChunk, signal, session }) {
+  if (signal && signal.aborted) throw makeAbortError(!!signal._paused);
   const mime = file.type || 'application/octet-stream';
 
-  // 小文件（<= 50MB）直接单次 PUT
+  // 小文件（<= 10MB）直接单次 PUT（显示分片 1/1）
   if (file.size <= MULTIPART_THRESHOLD) {
+    if (onChunk) onChunk(1, 1);
     const qs = new URLSearchParams({ name: file.name, size: String(file.size), mime });
     if (parentId) qs.set('parent_id', parentId);
     return xhrPut(`${API}/drive/upload?${qs.toString()}`, file, { onProgress, signal });
   }
 
-  // 大文件（> 50MB）走 R2 Multipart 分片上传（每片 20MB，支持多 GB 文件不触发 413）
-  const initRes = await api('/drive/upload/multipart/init', {
-    method: 'POST',
-    body: { parent_id: parentId ?? null, name: file.name, size: file.size, mime },
-  });
-  const uploadId = initRes.upload_id;
-  const key = initRes.key;
-  const chunkSize = Number(initRes.chunk_size) || (20 * 1024 * 1024);
-  const totalParts = Math.ceil(file.size / chunkSize);
-  const parts = [];
-
-  const abortRemote = () => {
-    api('/drive/upload/multipart/abort', {
+  // 大文件（> 10MB）走 R2 Multipart 分片上传，复用 session 支持暂停与续传
+  const st = session || {};
+  if (!st.uploadId) {
+    const initRes = await api('/drive/upload/multipart/init', {
       method: 'POST',
-      body: { upload_id: uploadId, key },
-    }).catch(() => {});
-  };
+      body: { parent_id: parentId ?? null, name: file.name, size: file.size, mime },
+    });
+    st.uploadId = initRes.upload_id;
+    st.key = initRes.key;
+    st.chunkSize = Number(initRes.chunk_size) || (10 * 1024 * 1024);
+    st.totalParts = Math.ceil(file.size / st.chunkSize);
+    st.nextPart = 1;
+    st.parts = [];
+  }
 
   try {
-    for (let partNumber = 1; partNumber <= totalParts; partNumber += 1) {
-      if (signal && signal.aborted) throw makeAbortError();
-      const start = (partNumber - 1) * chunkSize;
-      const end = Math.min(file.size, start + chunkSize);
+    for (let partNumber = st.nextPart; partNumber <= st.totalParts; partNumber += 1) {
+      if (signal && signal.aborted) throw makeAbortError(!!signal._paused);
+      if (onChunk) onChunk(partNumber, st.totalParts);
+      const start = (partNumber - 1) * st.chunkSize;
+      const end = Math.min(file.size, start + st.chunkSize);
       const blob = file.slice(start, end);
       const qs = new URLSearchParams({
-        upload_id: uploadId,
-        key,
+        upload_id: st.uploadId,
+        key: st.key,
         part_number: String(partNumber),
       });
       const url = `${API}/drive/upload/multipart/part?${qs.toString()}`;
@@ -298,33 +308,39 @@ async function uploadFile({ file, parentId, onProgress, signal }) {
           lastErr = null;
           break;
         } catch (err) {
-          if (err && err.aborted) throw err;
+          if (err && (err.aborted || err.paused)) throw err;
           lastErr = err;
           if (attempt < 3) await new Promise((r) => setTimeout(r, 800 * attempt));
         }
       }
       if (lastErr) throw lastErr;
-      parts.push({ partNumber: partRes.partNumber, etag: partRes.etag });
+      st.parts.push({ partNumber: partRes.partNumber, etag: partRes.etag });
+      st.nextPart = partNumber + 1;
       if (onProgress) onProgress(end, file.size);
     }
 
-    if (signal && signal.aborted) throw makeAbortError();
+    if (signal && signal.aborted) throw makeAbortError(!!signal._paused);
     if (onProgress) onProgress(file.size, file.size);
 
-    return await api('/drive/upload/multipart/complete', {
+    const done = await api('/drive/upload/multipart/complete', {
       method: 'POST',
       body: {
-        upload_id: uploadId,
-        key,
+        upload_id: st.uploadId,
+        key: st.key,
         parent_id: parentId ?? null,
         name: file.name,
         size: file.size,
         mime,
-        parts,
+        parts: st.parts,
       },
     });
+    st.completed = true;
+    return done;
   } catch (err) {
-    abortRemote();
+    // 仅在真正取消/失败时销毁 R2 分片；暂停时保留 session 以便继续上传！
+    if (!(err && err.paused)) {
+      abortMultipartSession(st);
+    }
     throw err;
   }
 }
