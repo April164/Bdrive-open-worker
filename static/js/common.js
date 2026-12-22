@@ -329,26 +329,16 @@ async function uploadFile({ file, parentId, onProgress, signal }) {
   }
 }
 
-// 带登录态下载（fetch → blob）
-async function authenticatedDownload(url, fallbackName) {
-  try {
-    const res = await fetch(url, { credentials: 'same-origin' });
-    if (!res.ok) {
-      let d = {}; try { d = await res.json(); } catch {}
-      throw new Error(d.error || '下载失败');
-    }
-    const blob = await res.blob();
-    const href = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = href;
-    const cd = res.headers.get('content-disposition') || '';
-    const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
-    a.download = m ? decodeURIComponent(m[1]) : fallbackName || 'download';
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(href), 60000);
-  } catch (e) {
-    toast(e.message, 'error');
-  }
+// 带登录态原生流式下载（自动携带 HttpOnly Cookie，不缓冲内存，点击立刻弹出浏览器下载）
+function authenticatedDownload(url, fallbackName) {
+  const a = document.createElement('a');
+  a.href = url;
+  if (fallbackName) a.download = fallbackName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast(fallbackName ? `开始下载「${fallbackName}」` : '开始下载', 'success');
 }
 
 function payLabel(key) {
