@@ -7,12 +7,17 @@ import payRoutes from './routes/pay';
 import adminRoutes from './routes/admin';
 import scheduledHandler from './cron';
 import { supportRoutes } from './support-proxy';
+import { ensureSchema } from './bootstrap';
 
 type AppEnv = { Bindings: Env };
 
 const app = new Hono<AppEnv>();
 
 app.use('*', async (c, next) => {
+  const p = c.req.path;
+  if (p.startsWith('/api/') || p.startsWith('/s/') || p.startsWith('/d/')) {
+    await ensureSchema(c.env.DB);
+  }
   await next();
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('X-Frame-Options', 'SAMEORIGIN');
