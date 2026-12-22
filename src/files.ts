@@ -53,11 +53,18 @@ export async function getActivePlan(
 export async function getQuotaInfo(db: D1Database, user: UserRow): Promise<QuotaInfo> {
   const defaultQuota = parseInt((await getSetting(db, 'free_quota_mb', '10240')) || '10240', 10);
   const defaultMax = parseInt((await getSetting(db, 'free_max_file_mb', '10240')) || '10240', 10);
-  const usedRow = await first<{ s: number }>(
-    db,
-    "SELECT COALESCE(SUM(size),0) AS s FROM files WHERE user_id = ? AND kind = 'file'",
-    [user.id]
-  );
+  const [usedFiles, usedVersions] = await Promise.all([
+    first<{ s: number }>(
+      db,
+      "SELECT COALESCE(SUM(size),0) AS s FROM files WHERE user_id = ? AND kind = 'file'",
+      [user.id]
+    ),
+    first<{ s: number }>(
+      db,
+      'SELECT COALESCE(SUM(size),0) AS s FROM file_versions WHERE user_id = ?',
+      [user.id]
+    ).catch(() => ({ s: 0 })),
+  ]);
 
   let quotaMb = Number.isFinite(defaultQuota) && defaultQuota > 0 ? defaultQuota : 10240;
   const maxFileMb = Number.isFinite(defaultMax) && defaultMax > 0 ? defaultMax : 10240;
@@ -71,11 +78,11 @@ export async function getQuotaInfo(db: D1Database, user: UserRow): Promise<Quota
     active: true,
     quotaMb,
     maxFileMb,
-    usedBytes: usedRow?.s ?? 0,
+    usedBytes: (usedFiles?.s ?? 0) + (usedVersions?.s ?? 0),
   };
 }
 
-// 校验同目录下名称不重复
+// 校验同目录下名称不重复（仅检查未进回收站的项目）
 export async function nameExists(
   db: D1Database,
   userId: number,
@@ -87,7 +94,7 @@ export async function nameExists(
   if (parentId == null) {
     const row = await first<{ id: number }>(
       db,
-      'SELECT id FROM files WHERE user_id = ? AND parent_id IS NULL AND name = ?' +
+      'SELECT id FROM files WHERE user_id = ? AND parent_id IS NULL AND deleted_at IS NULL AND name = ?' +
         (excludeId ? ' AND id != ?' : '') +
         ' LIMIT 1',
       excludeId ? [userId, trimmed, excludeId] : [userId, trimmed]
@@ -96,7 +103,7 @@ export async function nameExists(
   }
   const row = await first<{ id: number }>(
     db,
-    'SELECT id FROM files WHERE user_id = ? AND parent_id = ? AND name = ?' +
+    'SELECT id FROM files WHERE user_id = ? AND parent_id = ? AND deleted_at IS NULL AND name = ?' +
       (excludeId ? ' AND id != ?' : '') +
       ' LIMIT 1',
     excludeId ? [userId, parentId, trimmed, excludeId] : [userId, parentId, trimmed]
@@ -113,6 +120,8 @@ export type FileRow = {
   size: number;
   mime: string;
   r2_key: string | null;
+  downloads?: number;
+  deleted_at?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -120,9 +129,15 @@ export type FileRow = {
 export async function getUserFile(
   db: D1Database,
   userId: number,
-  fileId: number
+  fileId: number,
+  includeDeleted = false
 ): Promise<FileRow | null> {
-  return await first<FileRow>(db, 'SELECT * FROM files WHERE id = ? AND user_id = ?', [fileId, userId]);
+  const clause = includeDeleted ? '' : ' AND deleted_at IS NULL';
+  return await first<FileRow>(
+    db,
+    `SELECT * FROM files WHERE id = ? AND user_id = ?${clause}`,
+    [fileId, userId]
+  );
 }
 
 // 递归收集某文件夹下的所有后代（含自身），依赖 SQLite 递归 CTE
