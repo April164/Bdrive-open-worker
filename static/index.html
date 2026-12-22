@@ -8,11 +8,11 @@
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="apple-mobile-web-app-title" content="BDrive" />
+<meta name="apple-mobile-web-app-title" content="Sixteen网盘" />
 <script src="/js/pwa.js" defer></script>
-  <title>BDrive 商务网盘 · 安全高速的企业级文件存储与分享平台</title>
-  <meta name="description" content="BDrive 商务网盘：大文件极速上传下载、文件夹分享与提取码、弹性会员配额、多用户管理后台，支持微信、支付宝、数字人民币与 USDT 支付。" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☁️</text></svg>" />
+  <title>Sixteen网盘 · 安全高速的企业级文件存储与分享平台</title>
+  <meta name="description" content="Sixteen网盘：大文件极速上传下载、文件夹分享与提取码、弹性会员配额、多用户管理后台，支持微信、支付宝、数字人民币与 USDT 支付。" />
+  <link rel="icon" type="image/svg+xml" href="/icons/logo.svg" />
   <link rel="stylesheet" href="/css/style.css" />
   <link rel="stylesheet" href="/css/landing.css" />
 </head>
@@ -20,7 +20,7 @@
 
 <!-- 顶部导航 -->
 <nav class="lp-nav">
-  <a class="brand" href="/"><span class="logo">☁</span><span>BDrive</span></a>
+  <a class="brand" href="/"><img class="logo" src="/icons/logo.svg" alt="Sixteen网盘" style="background:none" /><span>Sixteen网盘</span></a>
   <div class="menu">
     <a href="#features">产品功能</a>
     <a href="#how">如何使用</a>
@@ -56,7 +56,7 @@
       </div>
     </div>
     <div class="lp-mock" aria-hidden="true">
-      <div class="lp-mock-bar"><i></i><i></i><i></i><span>BDrive · 我的网盘</span></div>
+      <div class="lp-mock-bar"><i></i><i></i><i></i><span>Sixteen网盘 · 我的网盘</span></div>
       <div class="lp-mock-body">
         <div class="lp-mock-upload">⤴ 拖拽文件到此处，或点击上传</div>
         <div class="lp-mock-row">
@@ -87,7 +87,7 @@
     <div class="lp-head">
       <div class="kicker">FEATURES</div>
       <h2>为商务场景打造的网盘能力</h2>
-      <p>从个人文件备份到团队协作、客户资料交付，BDrive 提供完整且可靠的文件管理闭环。</p>
+      <p>从个人文件备份到团队协作、客户资料交付，Sixteen网盘 提供完整且可靠的文件管理闭环。</p>
     </div>
 
     <!-- 核心体验强调：直链下载 · 无广告 · 无需登录 -->
@@ -248,7 +248,7 @@
 <section class="lp-section" style="padding-top:20px;">
   <div class="lp-wrap">
     <div class="lp-cta">
-      <h2>现在就把文件搬上 BDrive</h2>
+      <h2>现在就把文件搬上 Sixteen网盘</h2>
       <p>注册仅需邮箱，1 GB 空间免费开用，随时可升级会员方案。</p>
       <div class="lp-hero-cta" id="foot-cta">
         <a class="lp-btn" href="/login.html" style="background:#fff;color:#4f46e5;">免费注册 / 登录</a>
@@ -262,7 +262,7 @@
   <div class="lp-wrap">
     <div class="lp-footer-inner">
       <div>
-        <div class="brand"><span class="logo">☁</span>BDrive 商务网盘</div>
+        <div class="brand"><img class="logo" src="/icons/logo.svg" alt="Sixteen网盘" style="background:none" /><span>Sixteen网盘</span></div>
         <p>基于全球边缘网络构建的企业级文件存储与分享平台，为团队协作与商务交付提供安全、高速、可靠的云盘服务。</p>
       </div>
       <div class="col">
@@ -298,7 +298,7 @@
     <div class="lc-id">
       <span class="lc-av">🎧</span>
       <span class="lc-meta">
-        <strong>BDrive 在线客服</strong>
+        <strong>Sixteen网盘 在线客服</strong>
         <small><i class="lc-dot"></i>在线 · 通常几分钟内回复</small>
       </span>
     </div>
@@ -309,7 +309,7 @@
   </header>
   <div class="lc-body" id="chatBody">
     <div class="lc-loading" id="chatLoading"><span class="lc-spin"></span>正在连接客服…</div>
-    <iframe id="chatFrame" title="BDrive 在线客服" allow="clipboard-read; clipboard-write; microphone; camera; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    <iframe id="chatFrame" title="Sixteen网盘 在线客服" allow="clipboard-read; clipboard-write; microphone; camera; fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe>
     <div class="lc-fail" id="chatFail" hidden>
       <p>客服窗口暂时无法显示，可在新窗口继续咨询。</p>
       <a class="lp-btn lp-btn-primary" href="/support/" target="_blank" rel="noopener">新窗口打开客服 ↗</a>
@@ -426,7 +426,7 @@
     .then(function (info) {
       if (info && info.support_email) {
         var a = document.getElementById('custom-contact');
-        a.href = 'mailto:' + info.support_email + '?subject=' + encodeURIComponent('BDrive 个性化定制需求');
+        a.href = 'mailto:' + info.support_email + '?subject=' + encodeURIComponent('Sixteen网盘 个性化定制需求');
         a.textContent = '联系客服：' + info.support_email;
       }
     })

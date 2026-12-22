@@ -1,6 +1,6 @@
 {
-  "name": "BDrive 商务网盘",
-  "short_name": "BDrive",
+  "name": "Sixteen网盘",
+  "short_name": "Sixteen网盘",
   "description": "安全、高速的企业级文件存储与分享平台：大文件传输、文件夹分享、弹性会员配额。",
   "id": "/",
   "start_url": "/drive.html",

@@ -5,20 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="theme-color" content="#0b1230" />
 <link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" type="image/svg+xml" href="/icons/logo.svg" />
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="apple-mobile-web-app-title" content="BDrive" />
+<meta name="apple-mobile-web-app-title" content="Sixteen网盘" />
 <script src="/js/pwa.js" defer></script>
 <script src="/js/pwd-toggle.js" defer></script>
-<title>登录 · BDrive 商务网盘</title>
+<title>登录 · Sixteen网盘</title>
 <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body>
 <div class="auth-wrap">
   <div class="card auth-card">
-    <div class="brand">☁ BDrive</div>
-    <div class="sub" id="subtitle">登录到商务网盘</div>
+    <div class="brand"><img class="logo" src="/icons/logo.svg" alt="Sixteen网盘" /><span>Sixteen网盘</span></div>
+    <div class="sub" id="subtitle">登录到 Sixteen网盘</div>
     <form id="auth-form" autocomplete="on">
       <label>邮箱</label>
       <input type="email" id="email" placeholder="you@example.com" required />
@@ -51,7 +52,7 @@
     mode = mode === 'login' ? 'register' : 'login';
     const isReg = mode === 'register';
     nameField.style.display = isReg ? 'block' : 'none';
-    subtitle.textContent = isReg ? '创建你的网盘账号' : '登录到商务网盘';
+    subtitle.textContent = isReg ? '创建你的网盘账号' : '登录到 Sixteen网盘';
     btn.textContent = isReg ? '注册并登录' : '登录';
     switchText.textContent = isReg ? '已有账号？' : '还没有账号？';
     switchLink.textContent = isReg ? '去登录' : '立即注册';
