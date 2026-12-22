@@ -71,6 +71,7 @@ h1, h2, h3, h4 { margin: 0 0 12px; font-weight: 600; }
   display: inline-flex; align-items: center; justify-content: center;
   color: #fff; font-size: 15px;
 }
+.nav-brand img.logo { background: none; display: block; object-fit: contain; }
 .nav-links { display: flex; gap: 4px; flex: 1; }
 .nav-links a {
   padding: 7px 14px;
@@ -258,12 +259,13 @@ table.data td.wrap { white-space: normal; word-break: break-all; }
 }
 .auth-card { width: 100%; max-width: 400px; }
 .auth-card .brand {
-  text-align: center;
+  display: flex; align-items: center; justify-content: center; gap: 10px;
   font-size: 22px;
   font-weight: 700;
   color: var(--primary);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
+.auth-card .brand img.logo { width: 34px; height: 34px; border-radius: 9px; display: block; }
 .auth-card .sub { text-align: center; color: var(--text-2); margin-bottom: 22px; font-size: 13px; }
 .auth-card .btn-primary { width: 100%; padding: 10px; margin-top: 20px; }
 .auth-switch { text-align: center; margin-top: 16px; color: var(--text-2); font-size: 13px; }
