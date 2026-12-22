@@ -223,7 +223,7 @@ app.get('/share/:token/download/:fileId', async (c) => {
   headers.set('content-disposition', disposition);
   headers.set('accept-ranges', 'bytes');
   headers.set('content-length', String(obj.size));
-  headers.set('cache-control', 'private, max-age=3600');
+  headers.set('cache-control', 'no-store');
   return new Response(obj.body, { status: 200, headers });
 });
 
@@ -336,7 +336,7 @@ export async function serveDirectShare(
   headers.set('content-disposition', disposition);
   headers.set('accept-ranges', 'bytes');
   headers.set('content-length', String(obj.size));
-  headers.set('cache-control', 'private, max-age=3600');
+  headers.set('cache-control', 'no-store');
   return new Response(obj.body, { status: 200, headers });
 }
 
