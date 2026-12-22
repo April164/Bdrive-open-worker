@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { Env, first, query, run } from '../lib';
 
 type ShareRow = {
@@ -222,8 +222,122 @@ app.get('/share/:token/download/:fileId', async (c) => {
   headers.set('etag', obj.httpEtag);
   headers.set('content-disposition', disposition);
   headers.set('accept-ranges', 'bytes');
+  headers.set('content-length', String(obj.size));
   headers.set('cache-control', 'private, max-age=3600');
   return new Response(obj.body, { status: 200, headers });
 });
+
+// 直链直接下载（/s/:token 与 /d/:token/:filename 复用）
+// 单文件且无提取码（或 URL 带正确 ?code=）直接流式返回文件，不经过中间页；
+// 文件夹或需要提取码时（若 fallbackToPage=true）自动跳转分享页。
+export async function serveDirectShare(
+  c: Context<{ Bindings: Env }>,
+  token: string,
+  opts: { fallbackToPage?: boolean } = {}
+): Promise<Response> {
+  const encoded = encodeURIComponent(token);
+  if (opts.fallbackToPage && c.req.query('page') === '1') {
+    return c.redirect(`/share.html?token=${encoded}`, 302);
+  }
+
+  const code = String(c.req.query('code') || '');
+  const inline = c.req.query('inline') === '1';
+  const result = await loadShare(c.env.DB, token, code);
+  if ('error' in result) {
+    if (opts.fallbackToPage && result.needPasscode) {
+      return c.redirect(`/share.html?token=${encoded}`, 302);
+    }
+    return c.text(result.error, result.status);
+  }
+
+  const { share, file: target } = result;
+  if (target.kind !== 'file' || !target.r2_key) {
+    if (opts.fallbackToPage) {
+      return c.redirect(`/share.html?token=${encoded}`, 302);
+    }
+    return c.text('文件夹分享不支持直链下载，请打开分享页浏览', 400);
+  }
+
+  const disposition = dispositionFor(target.mime, target.name, !inline);
+
+  // HEAD 请求（供下载器探测文件名与大小，不计下载次数）
+  if (c.req.method === 'HEAD') {
+    const head = await c.env.BUCKET.head(target.r2_key);
+    if (!head) return c.text('文件对象丢失', 410);
+    const headers = new Headers();
+    head.writeHttpMetadata(headers);
+    headers.set('etag', head.httpEtag);
+    headers.set('content-disposition', disposition);
+    headers.set('accept-ranges', 'bytes');
+    headers.set('content-length', String(head.size));
+    return new Response(null, { status: 200, headers });
+  }
+
+  const range = c.req.header('range') || c.req.header('Range');
+  let rangeStart: number | null = null;
+  let rangeEnd: number | null = null;
+  if (range) {
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    if (m) {
+      const total = target.size;
+      if (m[1] !== '') {
+        rangeStart = parseInt(m[1], 10);
+        rangeEnd = m[2] !== '' ? Math.min(parseInt(m[2], 10), total - 1) : total - 1;
+      } else {
+        const suffix = Math.max(0, parseInt(m[2], 10) || 0);
+        rangeStart = Math.max(0, total - suffix);
+        rangeEnd = total - 1;
+      }
+      if (rangeStart >= total || rangeStart > rangeEnd) {
+        return new Response(null, {
+          status: 416,
+          headers: { 'content-range': `bytes */${total}` },
+        });
+      }
+    }
+  }
+
+  // 仅在完整请求或 Range 起始位置为 0 时累计下载次数（避免多线程下载器重复扣次）
+  const shouldCount = rangeStart === null || rangeStart === 0;
+  if (shouldCount) {
+    if (share.max_downloads != null) {
+      const upd = await run(
+        c.env.DB,
+        'UPDATE shares SET downloads = downloads + 1 WHERE id = ? AND status = ? AND (max_downloads IS NULL OR downloads < max_downloads)',
+        [share.id, share.status]
+      );
+      if (!upd.meta.changes) return c.text('该分享下载次数已达上限', 410);
+    } else {
+      await run(c.env.DB, 'UPDATE shares SET downloads = downloads + 1 WHERE id = ?', [share.id]);
+    }
+  } else if (share.max_downloads != null && share.downloads > share.max_downloads) {
+    return c.text('该分享下载次数已达上限', 410);
+  }
+
+  if (rangeStart !== null && rangeEnd !== null) {
+    const length = rangeEnd - rangeStart + 1;
+    const obj = await c.env.BUCKET.get(target.r2_key, { range: { offset: rangeStart, length } });
+    if (!obj) return c.text('文件对象丢失', 410);
+    const headers = new Headers();
+    obj.writeHttpMetadata(headers);
+    headers.set('etag', obj.httpEtag);
+    headers.set('content-disposition', disposition);
+    headers.set('accept-ranges', 'bytes');
+    headers.set('content-range', `bytes ${rangeStart}-${rangeEnd}/${target.size}`);
+    headers.set('content-length', String(length));
+    return new Response(obj.body, { status: 206, headers });
+  }
+
+  const obj = await c.env.BUCKET.get(target.r2_key);
+  if (!obj) return c.text('文件对象丢失', 410);
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set('etag', obj.httpEtag);
+  headers.set('content-disposition', disposition);
+  headers.set('accept-ranges', 'bytes');
+  headers.set('content-length', String(obj.size));
+  headers.set('cache-control', 'private, max-age=3600');
+  return new Response(obj.body, { status: 200, headers });
+}
 
 export default app;
