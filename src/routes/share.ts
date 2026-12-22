@@ -8,6 +8,10 @@ type ShareRow = {
   file_id: number;
   passcode: string | null;
   expires_at: string | null;
+  direct_expires_at: string | null;
+  share_enabled: number;
+  direct_enabled: number;
+  views: number;
   downloads: number;
   max_downloads: number | null;
   status: string;
@@ -20,29 +24,47 @@ type Row = {
   size: number;
   mime: string;
   r2_key: string | null;
+  deleted_at: string | null;
   created_at: string;
 };
 
 const app = new Hono<{ Bindings: Env }>();
 
-// 读取有效分享：状态、有效期、提取码
+function isExpired(ts: string | null | undefined): boolean {
+  if (!ts) return false;
+  const iso = ts.includes('T') ? ts : ts.replace(' ', 'T') + (ts.length <= 10 ? 'T23:59:59Z' : 'Z');
+  const ms = new Date(iso).getTime();
+  return Number.isFinite(ms) && ms <= Date.now();
+}
+
+// 读取有效分享（channel = 'share' 校验分享页开关与提取码；channel = 'direct' 校验直链开关与直链有效期）
 async function loadShare(
   db: D1Database,
   token: string,
-  code: string
+  code: string,
+  channel: 'share' | 'direct' = 'share'
 ): Promise<{ share: ShareRow; file: Row } | { error: string; status: 403 | 404 | 410; needPasscode?: boolean }> {
   const row = await first<ShareRow & Row>(
     db,
-    `SELECT s.*, f.name, f.parent_id, f.kind, f.size, f.mime, f.r2_key, f.created_at
+    `SELECT s.*, f.name, f.parent_id, f.kind, f.size, f.mime, f.r2_key, f.deleted_at, f.created_at
      FROM shares s JOIN files f ON f.id = s.file_id
-     WHERE s.token = ? AND s.status = 'active'`,
+     WHERE s.token = ? AND s.status = 'active' AND f.deleted_at IS NULL`,
     [token]
   );
-  if (!row) return { error: '分享链接不存在或已被取消', status: 404 };
-  if (row.expires_at && new Date(row.expires_at.replace(' ', 'T') + 'Z').getTime() <= Date.now())
-    return { error: '分享链接已过期', status: 410 };
-  if (row.passcode && row.passcode !== code)
-    return { error: '提取码不正确', status: 403, needPasscode: true };
+  if (!row) return { error: '链接不存在或已被取消', status: 404 };
+
+  const shareEnabled = row.share_enabled ?? 1;
+  const directEnabled = row.direct_enabled ?? 1;
+
+  if (channel === 'share') {
+    if (!shareEnabled) return { error: '该分享链接已关闭', status: 410 };
+    if (isExpired(row.expires_at)) return { error: '分享链接已过期', status: 410 };
+    if (row.passcode && row.passcode !== code)
+      return { error: '提取码不正确', status: 403, needPasscode: true };
+  } else {
+    if (!directEnabled) return { error: '该直连链接已关闭', status: 410 };
+    if (isExpired(row.direct_expires_at)) return { error: '直连链接已过期', status: 410 };
+  }
 
   return {
     share: {
@@ -52,7 +74,11 @@ async function loadShare(
       file_id: row.file_id,
       passcode: row.passcode,
       expires_at: row.expires_at,
-      downloads: row.downloads,
+      direct_expires_at: row.direct_expires_at ?? null,
+      share_enabled: shareEnabled,
+      direct_enabled: directEnabled,
+      views: row.views ?? 0,
+      downloads: row.downloads ?? 0,
       max_downloads: row.max_downloads,
       status: row.status,
     },
@@ -64,6 +90,7 @@ async function loadShare(
       size: row.size,
       mime: row.mime,
       r2_key: row.r2_key,
+      deleted_at: row.deleted_at,
       created_at: row.created_at,
     },
   };
@@ -75,9 +102,9 @@ async function inSubtree(db: D1Database, rootId: number, rootKind: string, fileI
   const row = await first<{ n: number }>(
     db,
     `WITH RECURSIVE subtree(id) AS (
-       SELECT id FROM files WHERE id = ?
+       SELECT id FROM files WHERE id = ? AND deleted_at IS NULL
        UNION ALL
-       SELECT f.id FROM files f JOIN subtree s ON f.parent_id = s.id
+       SELECT f.id FROM files f JOIN subtree s ON f.parent_id = s.id WHERE f.deleted_at IS NULL
      )
      SELECT COUNT(*) AS n FROM subtree WHERE id = ?`,
     [rootId, fileId]
@@ -95,17 +122,22 @@ function dispositionFor(mime: string, name: string, forceDownload: boolean): str
 // 分享元信息（GET：无码直出；有码仅返回 need_passcode）
 app.get('/share/:token', async (c) => {
   const code = String(c.req.query('code') || '');
-  const result = await loadShare(c.env.DB, c.req.param('token'), code);
+  const result = await loadShare(c.env.DB, c.req.param('token'), code, 'share');
   if ('error' in result) {
     return c.json({ error: result.error, need_passcode: result.needPasscode }, result.status);
   }
   const { share, file } = result;
+  // 记录访问次数（跳过后台 peek）
+  if (c.req.query('peek') !== '1') {
+    await run(c.env.DB, 'UPDATE shares SET views = COALESCE(views, 0) + 1 WHERE id = ?', [share.id]).catch(() => {});
+  }
   return c.json({
     ok: true,
     need_passcode: false,
     file: { id: file.id, name: file.name, kind: file.kind, size: file.size, mime: file.mime },
     share: {
       expires_at: share.expires_at,
+      views: share.views + (c.req.query('peek') === '1' ? 0 : 1),
       downloads: share.downloads,
       max_downloads: share.max_downloads,
     },
@@ -115,7 +147,7 @@ app.get('/share/:token', async (c) => {
 // 文件夹分享：列目录
 app.get('/share/:token/list', async (c) => {
   const code = String(c.req.query('code') || '');
-  const result = await loadShare(c.env.DB, c.req.param('token'), code);
+  const result = await loadShare(c.env.DB, c.req.param('token'), code, 'share');
   if ('error' in result) return c.json({ error: result.error }, result.status);
   const { share, file: root } = result;
   if (root.kind !== 'file' && root.kind !== 'folder') return c.json({ error: '链接无效' }, 400);
@@ -134,7 +166,7 @@ app.get('/share/:token/list', async (c) => {
     c.env.DB,
     `SELECT f.* FROM files f
      JOIN shares s ON s.id = ?
-     WHERE f.user_id = s.user_id AND f.parent_id = ?
+     WHERE f.user_id = s.user_id AND f.parent_id = ? AND f.deleted_at IS NULL
      ORDER BY f.kind DESC, f.id DESC`,
     [share.id, folderId]
   );
@@ -149,11 +181,11 @@ app.get('/share/:token/list', async (c) => {
   });
 });
 
-// 分享下载
+// 分享页内下载
 app.get('/share/:token/download/:fileId', async (c) => {
   const code = String(c.req.query('code') || '');
   const forceDownload = c.req.query('dl') === '1';
-  const result = await loadShare(c.env.DB, c.req.param('token'), code);
+  const result = await loadShare(c.env.DB, c.req.param('token'), code, 'share');
   if ('error' in result) return c.json({ error: result.error }, result.status);
   const { share, file: root } = result;
 
@@ -165,104 +197,42 @@ app.get('/share/:token/download/:fileId', async (c) => {
       ? root
       : await first<Row>(
           c.env.DB,
-          `SELECT f.* FROM files f JOIN shares s ON s.id = ? WHERE f.id = ? AND f.user_id = s.user_id`,
+          `SELECT f.* FROM files f JOIN shares s ON s.id = ? WHERE f.id = ? AND f.user_id = s.user_id AND f.deleted_at IS NULL`,
           [share.id, fileId]
         );
   if (!target || target.kind !== 'file' || !target.r2_key)
     return c.json({ error: '文件不存在' }, 404);
 
-  // 次数限制（原子占用一次下载额度）
-  if (share.max_downloads != null) {
-    const upd = await run(
-      c.env.DB,
-      'UPDATE shares SET downloads = downloads + 1 WHERE id = ? AND status = ? AND (max_downloads IS NULL OR downloads < max_downloads)',
-      [share.id, share.status]
-    );
-    if (!upd.meta.changes) return c.json({ error: '该分享下载次数已达上限' }, 410);
-  } else {
-    await run(c.env.DB, 'UPDATE shares SET downloads = downloads + 1 WHERE id = ?', [share.id]);
-  }
-
-  const disposition = dispositionFor(target.mime, target.name, forceDownload);
-  const range = c.req.header('range') || c.req.header('Range');
-  if (range) {
-    const m = /bytes=(\d*)-(\d*)/.exec(range);
-    if (m) {
-      const total = target.size;
-      let s: number;
-      let e: number;
-      if (m[1] !== '') {
-        s = parseInt(m[1], 10);
-        e = m[2] !== '' ? Math.min(parseInt(m[2], 10), total - 1) : total - 1;
-      } else {
-        const suffix = Math.max(0, parseInt(m[2], 10) || 0);
-        s = Math.max(0, total - suffix);
-        e = total - 1;
-      }
-      if (s >= total || s > e)
-        return new Response(null, { status: 416, headers: { 'content-range': `bytes */${total}` } });
-      const length = e - s + 1;
-      const obj = await c.env.BUCKET.get(target.r2_key, { range: { offset: s, length } });
-      if (!obj) return c.json({ error: '文件对象丢失' }, 410);
-      const headers = new Headers();
-      obj.writeHttpMetadata(headers);
-      headers.set('etag', obj.httpEtag);
-      headers.set('content-disposition', disposition);
-      headers.set('accept-ranges', 'bytes');
-      headers.set('content-range', `bytes ${s}-${e}/${total}`);
-      headers.set('content-length', String(length));
-      return new Response(obj.body, { status: 206, headers });
-    }
-  }
-
-  const obj = await c.env.BUCKET.get(target.r2_key);
-  if (!obj) return c.json({ error: '文件对象丢失' }, 410);
-  const headers = new Headers();
-  obj.writeHttpMetadata(headers);
-  headers.set('etag', obj.httpEtag);
-  headers.set('content-disposition', disposition);
-  headers.set('accept-ranges', 'bytes');
-  headers.set('content-length', String(obj.size));
-  headers.set('cache-control', 'no-store');
-  return new Response(obj.body, { status: 200, headers });
+  return streamR2File(c, share, target, forceDownload);
 });
 
-// 直链直接下载（/s/:token 与 /d/:token/:filename 复用）
-// 单文件且无提取码（或 URL 带正确 ?code=）直接流式返回文件，不经过中间页；
-// 文件夹或需要提取码时（若 fallbackToPage=true）自动跳转分享页。
+// 纯直链下载（/d/:token 与 /d/:token/:filename）
 export async function serveDirectShare(
   c: Context<{ Bindings: Env }>,
-  token: string,
-  opts: { fallbackToPage?: boolean } = {}
+  token: string
 ): Promise<Response> {
-  const encoded = encodeURIComponent(token);
-  if (opts.fallbackToPage && c.req.query('page') === '1') {
-    return c.redirect(`/share.html?token=${encoded}`, 302);
-  }
-
   const code = String(c.req.query('code') || '');
   const inline = c.req.query('inline') === '1';
-  const result = await loadShare(c.env.DB, token, code);
-  if ('error' in result) {
-    if (opts.fallbackToPage && result.needPasscode) {
-      return c.redirect(`/share.html?token=${encoded}`, 302);
-    }
-    return c.text(result.error, result.status);
-  }
+  const result = await loadShare(c.env.DB, token, code, 'direct');
+  if ('error' in result) return c.text(result.error, result.status);
 
   const { share, file: target } = result;
   if (target.kind !== 'file' || !target.r2_key) {
-    if (opts.fallbackToPage) {
-      return c.redirect(`/share.html?token=${encoded}`, 302);
-    }
-    return c.text('文件夹分享不支持直链下载，请打开分享页浏览', 400);
+    return c.text('文件夹分享不支持直连下载，请使用分享链接浏览', 400);
   }
+  return streamR2File(c, share, target, !inline);
+}
 
-  const disposition = dispositionFor(target.mime, target.name, !inline);
+async function streamR2File(
+  c: Context<{ Bindings: Env }>,
+  share: ShareRow,
+  target: Row,
+  forceDownload: boolean
+): Promise<Response> {
+  const disposition = dispositionFor(target.mime, target.name, forceDownload);
 
-  // HEAD 请求（供下载器探测文件名与大小，不计下载次数）
   if (c.req.method === 'HEAD') {
-    const head = await c.env.BUCKET.head(target.r2_key);
+    const head = await c.env.BUCKET.head(target.r2_key!);
     if (!head) return c.text('文件对象丢失', 410);
     const headers = new Headers();
     head.writeHttpMetadata(headers);
@@ -270,6 +240,7 @@ export async function serveDirectShare(
     headers.set('content-disposition', disposition);
     headers.set('accept-ranges', 'bytes');
     headers.set('content-length', String(head.size));
+    headers.set('cache-control', 'no-store');
     return new Response(null, { status: 200, headers });
   }
 
@@ -297,7 +268,6 @@ export async function serveDirectShare(
     }
   }
 
-  // 仅在完整请求或 Range 起始位置为 0 时累计下载次数（避免多线程下载器重复扣次）
   const shouldCount = rangeStart === null || rangeStart === 0;
   if (shouldCount) {
     if (share.max_downloads != null) {
@@ -310,13 +280,14 @@ export async function serveDirectShare(
     } else {
       await run(c.env.DB, 'UPDATE shares SET downloads = downloads + 1 WHERE id = ?', [share.id]);
     }
+    await run(c.env.DB, 'UPDATE files SET downloads = COALESCE(downloads, 0) + 1 WHERE id = ?', [target.id]).catch(() => {});
   } else if (share.max_downloads != null && share.downloads > share.max_downloads) {
     return c.text('该分享下载次数已达上限', 410);
   }
 
   if (rangeStart !== null && rangeEnd !== null) {
     const length = rangeEnd - rangeStart + 1;
-    const obj = await c.env.BUCKET.get(target.r2_key, { range: { offset: rangeStart, length } });
+    const obj = await c.env.BUCKET.get(target.r2_key!, { range: { offset: rangeStart, length } });
     if (!obj) return c.text('文件对象丢失', 410);
     const headers = new Headers();
     obj.writeHttpMetadata(headers);
@@ -325,10 +296,11 @@ export async function serveDirectShare(
     headers.set('accept-ranges', 'bytes');
     headers.set('content-range', `bytes ${rangeStart}-${rangeEnd}/${target.size}`);
     headers.set('content-length', String(length));
+    headers.set('cache-control', 'no-store');
     return new Response(obj.body, { status: 206, headers });
   }
 
-  const obj = await c.env.BUCKET.get(target.r2_key);
+  const obj = await c.env.BUCKET.get(target.r2_key!);
   if (!obj) return c.text('文件对象丢失', 410);
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
