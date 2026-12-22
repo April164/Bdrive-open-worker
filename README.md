@@ -1,96 +1,55 @@
-# BDrive 商务网盘（Cloudflare Workers）
+# Sixteen网盘 Pro（Cloudflare Workers + D1 + R2）
 
-基于 Cloudflare Workers + Hono + D1 + R2 的多用户商务网盘系统，带会员订阅、管理后台与易支付（微信 / 支付宝 / 数字人民币 / USDT）。
-用AI agent部署指南：https://opcgrow.org/article.php?id=137
-## 功能
+开箱即用的个人私有云盘（零服务器、全托管在 Cloudflare），单账号默认拉满 **10240 MB（10 GB）** 永久配额，前后台一体化操作。
 
-- **用户系统**：邮箱注册登录、JWT + HttpOnly Cookie、PBKDF2(SHA-256,10 万次) 密码哈希、封禁/解封、管理员角色。
-- **网盘核心**：
-  - R2 流式上传 / 下载，支持 HTTP `Range`（视频音频拖动、断点续传）。
-  - 文件夹树（递归 CTE 面包屑 / 移动防环 / 递归删除）、重命名、搜索。
-  - 存储配额与单文件大小限制（免费版 + 会员套餐，管理员可按用户覆盖）。
-  - 分享链接：自定义提取码、有效期、下载次数；文件夹可整包浏览/下载；公开分享页无需登录。
-- **会员体系**：套餐（天/月/年/永久）、空间与单文件权益、到期时间、续费叠加。
-- **易支付**：标准 MD5 签名（ksort + 密钥），4 种支付方式可独立开关，通道 `type` 可在后台按服务商调整（数字人民币默认 `dcep`、USDT 默认 `usdt`）；异步通知验签、金额校验、幂等激活。
-- **管理后台**（`/admin/`）：数据仪表盘、用户（角色/封禁/配额/会员/重置密码/删除）、套餐 CRUD、订单、文件、分享、站点与易支付设置。
+## 核心特性
 
-## 技术栈
+- **个人单用户一体化工作台**：左侧 `全部文件 / 照片 / 视频 / 音频 / 文档 / 我的分享 / 历史文件 / 回收站 / 存储概览 / 账号与设置` 一页切换，关闭对外注册，默认管理员 `admin / admin` 登录后可直接免验证修改用户名与密码。
+- **大文件极速分片上传**：超过 10 MB 自动走 **R2 Multipart 10 MB 分片直传**，彻底突破 Cloudflare 100 MB 单请求限制；悬浮可拖拽「上传任务」管理器支持分片进度、实时速度、预计剩余时间、真实暂停/续传与取消。
+- **文件管理 & 版本 & 回收站**：多选批量移动/删除、右键浮层菜单、文件详情弹窗；删除自动进回收站（支持还原/清空），同名上传自动归档历史版本（支持下载/还原）。
+- **双模式分享 + 二维码 + 链接管理**：
+  - **分享链接 (`/s/<token>`)**：打开访客分享页（支持提取码、图片/PDF/文档页内预览与下载）。
+  - **直连链接 (`/d/<token>/<文件名>`)**：图片、PDF、文本文档在浏览器直接在线浏览，复制到下载工具（IDM / 迅雷 / `curl` / `wget`）直接下载；二进制安装包/压缩包打开即直接下载。
+  - 支持本地生成可扫码二维码，以及独立开关与独立到期日期管理。
+- **文档在线新建与在线编辑**：支持 `.txt / .md / .json / .ini / .csv / .yaml` 及代码文件在线编辑（`Ctrl + S` 保存），**保存后原分享链接与直连链接不变**，旧版本自动归档。
+- **免 SQL 自动建表**：内置 `src/bootstrap.ts`，部署到全新 Cloudflare 空 D1 数据库时首次访问自动初始化全套表结构与默认 `admin / admin` 账号。
 
-| 层 | 服务 |
-|---|---|
-| 运行时 | Cloudflare Workers（Hono，TypeScript） |
-| 元数据 | Cloudflare D1（SQLite） |
-| 对象存储 | Cloudflare R2 |
-| 前端 | 静态 HTML + 原生 JS（`static/`，由 Workers Assets 托管） |
+---
 
-## 目录
+## 傻瓜式部署方式一：纯网页零安装（电脑无需装 Node.js，推荐）
 
-```
-src/
-  index.ts          入口与路由装配
-  lib.ts            D1 助手 / 设置 / MD5 / 工具
-  auth.ts           密码哈希 / JWT / 登录与管理员中间件
-  epay.ts           易支付签名与下单参数
-  files.ts          配额、套餐、会员激活、目录树工具
-  routes/
-    auth.ts         注册/登录/登出/me/站点信息
-    drive.ts        文件/文件夹/上传下载/分享管理
-    share.ts        公开分享访问与下载
-    pay.ts          套餐、下单、易支付回调
-    admin.ts        管理后台 API
-migrations/0001_init.sql
-static/             前端页面与资源
-```
+只需在浏览器里点几下，**连 SQL 都不用手动执行**：
 
-## 本地开发
+1. **开通并创建存储**（在 Cloudflare 控制台）：
+   - **D1 SQL 数据库** → 创建名为 `bdrive-db` 的空数据库 → 复制它的 **Database ID**。
+   - **R2 对象存储** → 创建名为 `bdrive-files` 的空存储桶。
+2. **准备代码仓库**：
+   - 将本项目源码上传/Fork 到你自己的 GitHub 仓库。
+   - 复制 `wrangler.jsonc.example` 新建为根目录 `wrangler.jsonc`，将里面的 `REPLACE_WITH_YOUR_D1_DATABASE_ID` 替换为第 1 步复制的 **Database ID** 并提交。
+3. **云端自动构建部署**：
+   - Cloudflare 控制台 → **Workers 和 Pages** → **创建** → **导入存储库** → 选择你的 GitHub 仓库 → 名称填 `bdrive`，部署命令保持 `npx wrangler deploy` → 点击 **创建并部署**。
+4. **设置密钥与域名**：
+   - 部署完成后进入 `bdrive` → **设置 → 变量和机密** → 添加一条 **机密（Secret）** `SESSION_SECRET`（随便填一串 32 位以上随机字母数字）。
+   - **域和路由** → **添加 → 自定义域** → 填你的域名（如 `pan.example.com`）。
+5. **直接登录使用**：
+   - 打开你的域名 → 点右上角「登录」→ 输入 **`admin` / `admin`**（首次访问会自动建表与初始化账号）。
+   - 登录后第一时间在左侧 **「账号与设置」** 修改用户名和密码！
 
-```powershell
-npm install
-# 本地 D1 迁移
-node .\node_modules\wrangler\bin\wrangler.js d1 execute bdrive-db --local --file=.\migrations\0001_init.sql
-# 启动（读取 .dev.vars 中的 SESSION_SECRET）
-node .\node_modules\wrangler\bin\wrangler.js dev
-```
+> 备选：如果你想提前手动建表，仓库内也提供了一体化 SQL 文件 `migrations/0000_all_in_one.sql`，直接全选粘贴进 D1 控制台执行即可。
 
-## 部署
+---
 
-推荐方式（自动建库 / 回填配置 / 应用迁移，AI 与 CI 也适用，详见 [AGENTS.md](AGENTS.md)）：
+## 傻瓜式部署方式二：Windows 一键脚本全自动部署
 
-```powershell
-npm install
-npx wrangler login
-npm run setup          # 创建/复用 D1 bdrive-db → 回填 wrangler.jsonc → 应用 migrations
-npx wrangler secret put SESSION_SECRET   # 输入随机密钥（32+ 字节）
-npx wrangler deploy
-```
+如果本机可以安装 Node.js，直接解压本源码包后：
 
-手动方式：
+1. 在目录中右键 `deploy.ps1` → **「使用 PowerShell 运行」**（或在终端执行 `.\deploy.ps1`）。
+2. 脚本会自动检查/安装 Node.js、安装依赖、弹出浏览器点一次 Cloudflare 授权、自动创建 D1 & R2、自动生成强随机 `SESSION_SECRET` 并完成部署上线！
+3. 打开输出的地址，用 **`admin` / `admin`** 登录并修改密码即可。
 
-```powershell
-$env:CLOUDFLARE_API_TOKEN="<token>"
-$env:CLOUDFLARE_ACCOUNT_ID="<account id>"
-node .\node_modules\wrangler\bin\wrangler.js d1 execute bdrive-db --remote --file=.\migrations\0001_init.sql
-node .\node_modules\wrangler\bin\wrangler.js secret put SESSION_SECRET   # 输入随机密钥
-node .\node_modules\wrangler\bin\wrangler.js deploy
-```
+---
 
-首个管理员：先在网站注册账号，再将其角色提升为管理员：
+## SQL 文件说明
 
-```powershell
-wrangler d1 execute bdrive-db --remote --command "UPDATE users SET role='admin' WHERE email='you@example.com'"
-```
-
-## 易支付配置
-
-在「管理后台 → 系统设置」填写：
-
-- 网关地址（站点根目录即可，自动补 `/submit.php`）、商户 PID、商户密钥。
-- 异步通知地址：`https://<你的域名>/api/payment/callback`（需在易支付后台登记）。
-- 勾选启用的支付方式，并按你的易支付服务商填各通道 `type` 代码。
-- 开通商户：https://apicn.payone.uk
-
-## 安全说明
-
-- 支付回调同时校验签名与金额；订单兑付用条件 UPDATE 保证幂等。
-- 所有文件访问强制归属校验；公开分享通过子树归属 + 提取码 + 有效期 + 次数控制。
-- 生产请务必设置强随机 `SESSION_SECRET`，并使用 HTTPS 自定义域。
+- `migrations/0000_all_in_one.sql`：**最新全量一体化 SQL**（新账号一键建表用这个就行）
+- `migrations/0001_init.sql`、`0002_email.sql`、`0003_personal_pro.sql`：增量历史迁移脚本
