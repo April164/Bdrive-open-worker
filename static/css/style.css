@@ -522,20 +522,22 @@ table.data td.wrap { white-space: normal; word-break: break-all; }
 .nav-acct-simple strong { color: var(--text); }
 .app-shell {
   display: flex;
+  width: 100%;
   min-height: calc(100vh - 56px);
-  max-width: 1360px;
-  margin: 0 auto;
 }
 .app-side {
-  width: 224px;
+  width: 240px;
   flex-shrink: 0;
   background: var(--surface);
   border-right: 1px solid var(--border);
-  padding: 16px 12px;
+  padding: 18px 14px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 18px;
+  position: sticky;
+  top: 56px;
+  height: calc(100vh - 56px);
+  overflow-y: auto;
 }
 .side-nav { display: flex; flex-direction: column; gap: 4px; }
 .side-item {
@@ -559,8 +561,9 @@ table.data td.wrap { white-space: normal; word-break: break-all; }
 .side-quota {
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 12px 14px;
+  padding: 14px;
   background: #fafbfd;
+  margin-top: 6px;
 }
 .side-quota-head {
   display: flex; justify-content: space-between; align-items: center;
@@ -569,9 +572,21 @@ table.data td.wrap { white-space: normal; word-break: break-all; }
 .app-main {
   flex: 1;
   min-width: 0;
-  padding: 22px 24px 40px;
+  padding: 24px 32px 40px;
+}
+.app-panel {
+  max-width: 1280px;
+  margin: 0 auto;
 }
 .app-panel[hidden] { display: none; }
+#panel-files #list-card {
+  min-height: calc(100vh - 172px);
+  display: flex;
+  flex-direction: column;
+}
+#panel-files .file-list {
+  flex: 1;
+}
 .panel-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 12px; flex-wrap: wrap; margin-bottom: 16px;
@@ -588,6 +603,8 @@ table.data td.wrap { white-space: normal; word-break: break-all; }
   .app-shell { flex-direction: column; }
   .app-side {
     width: 100%;
+    position: static;
+    height: auto;
     border-right: none;
     border-bottom: 1px solid var(--border);
     padding: 10px 12px;
@@ -595,7 +612,9 @@ table.data td.wrap { white-space: normal; word-break: break-all; }
   }
   .side-nav { flex-direction: row; overflow-x: auto; gap: 6px; }
   .side-item { width: auto; white-space: nowrap; padding: 8px 12px; font-size: 13px; }
+  .side-quota { margin-top: 0; }
   .app-main { padding: 16px 14px 32px; }
+  #panel-files #list-card { min-height: 360px; }
   .settings-grid { grid-template-columns: 1fr; }
   .nav-acct-simple { display: none; }
 }
