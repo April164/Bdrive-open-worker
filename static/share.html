@@ -92,10 +92,36 @@
   }
 
   function renderFileRoot(r) {
+    const ext = extOf(r.file.name);
+    const isImg = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'ico', 'avif'].includes(ext);
+    const isPdf = ext === 'pdf';
+    const isText = ['txt', 'md', 'markdown', 'json', 'csv', 'xml', 'yaml', 'yml', 'toml', 'log', 'ini', 'conf', 'cfg', 'js', 'ts', 'css', 'html', 'htm', 'py', 'sh', 'sql'].includes(ext);
+    const previewUrl = downloadUrl(r.file.id, 0);
+    let previewHtml = '';
+    if (isImg) {
+      previewHtml = `<div class="preview-stage mt16"><img src="${previewUrl}" alt="${esc(r.file.name)}" class="preview-img" /></div>`;
+    } else if (isPdf) {
+      previewHtml = `<div class="preview-stage mt16"><iframe src="${previewUrl}" class="preview-pdf" title="${esc(r.file.name)}"></iframe></div>`;
+    } else if (isText && r.file.size <= 2 * 1024 * 1024) {
+      previewHtml = `<pre id="share-text-preview" class="share-text-pre mt16">正在加载文档内容…</pre>`;
+    }
     document.getElementById('dir-area').innerHTML = `
+      ${previewHtml}
       <div class="flex-end mt16">
+        ${(isImg || isPdf || isText) ? `<a class="btn" href="${previewUrl}" target="_blank">新窗口预览</a>` : ''}
         <a class="btn btn-primary" href="${downloadUrl(r.file.id, 1)}">⬇ 下载文件</a>
       </div>`;
+    if (isText && r.file.size <= 2 * 1024 * 1024) {
+      fetch(previewUrl).then((res) => res.ok ? res.text() : Promise.reject(new Error('读取失败')))
+        .then((txt) => {
+          const el = document.getElementById('share-text-preview');
+          if (el) el.textContent = txt;
+        })
+        .catch(() => {
+          const el = document.getElementById('share-text-preview');
+          if (el) el.textContent = '预览加载失败，请点击下方下载按钮查看。';
+        });
+    }
   }
 
   function downloadUrl(id, dl) {
