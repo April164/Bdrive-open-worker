@@ -1,5 +1,5 @@
 /* BDrive Service Worker — 根作用域，离线可用与资源缓存 */
-const CACHE = 'bdrive-pwa-v13';
+const CACHE = 'bdrive-pwa-v14';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -42,8 +42,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // 跨源（如客服 iframe）不拦截
 
-  // 接口、短链、分享下载、客服代理：一律走网络，不缓存
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/s/') || url.pathname.startsWith('/support/')) return;
+  // 接口、短链、直链下载、客服代理：一律走网络，不缓存
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/s/') || url.pathname.startsWith('/d/') || url.pathname.startsWith('/support/')) return;
 
   // 页面导航：网络优先，失败回退缓存，再回退离线页
   if (isHtmlNav(req)) {
