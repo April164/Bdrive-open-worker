@@ -1,5 +1,5 @@
 /* BDrive Service Worker — 根作用域，离线可用与资源缓存 */
-const CACHE = 'bdrive-pwa-v15';
+const CACHE = 'bdrive-pwa-v16';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -10,6 +10,7 @@ const APP_SHELL = [
   '/css/style.css',
   '/css/landing.css',
   '/js/common.js',
+  '/js/qr.js',
   '/js/drive.js',
   '/js/pwd-toggle.js',
   '/icons/logo.svg',
