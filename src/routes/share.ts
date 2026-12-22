@@ -112,9 +112,63 @@ async function inSubtree(db: D1Database, rootId: number, rootKind: string, fileI
   return (row?.n ?? 0) > 0;
 }
 
+const EXT_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  avif: 'image/avif',
+  svg: 'image/svg+xml',
+  pdf: 'application/pdf',
+  txt: 'text/plain; charset=utf-8',
+  md: 'text/plain; charset=utf-8',
+  markdown: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
+  csv: 'text/plain; charset=utf-8',
+  ini: 'text/plain; charset=utf-8',
+  conf: 'text/plain; charset=utf-8',
+  cfg: 'text/plain; charset=utf-8',
+  env: 'text/plain; charset=utf-8',
+  yaml: 'text/plain; charset=utf-8',
+  yml: 'text/plain; charset=utf-8',
+  toml: 'text/plain; charset=utf-8',
+  xml: 'text/plain; charset=utf-8',
+  html: 'text/plain; charset=utf-8',
+  htm: 'text/plain; charset=utf-8',
+  css: 'text/plain; charset=utf-8',
+  js: 'text/plain; charset=utf-8',
+  ts: 'text/plain; charset=utf-8',
+  py: 'text/plain; charset=utf-8',
+  sh: 'text/plain; charset=utf-8',
+  sql: 'text/plain; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+};
+
+export function inferPreviewMime(name: string, storedMime?: string): string {
+  const m = /\.([a-z0-9]+)$/i.exec(name || '');
+  const ext = m ? m[1].toLowerCase() : '';
+  if (ext && EXT_MIME[ext]) return EXT_MIME[ext];
+  const sm = (storedMime || '').trim();
+  if (sm && sm !== 'application/octet-stream') {
+    if (sm.startsWith('text/') && !/charset=/i.test(sm)) return `${sm}; charset=utf-8`;
+    return sm;
+  }
+  return 'application/octet-stream';
+}
+
 function dispositionFor(mime: string, name: string, forceDownload: boolean): string {
   const filenameStar = encodeURIComponent(name).replace(/['()]/g, '');
-  const inlineable = /^(video\/|audio\/|image\/|application\/pdf|text\/)/i.test(mime);
+  const inlineable = /^(video\/|audio\/|image\/|application\/pdf|application\/json|text\/)/i.test(mime);
   const kind = !forceDownload && inlineable ? 'inline' : 'attachment';
   return `${kind}; filename*=UTF-8''${filenameStar}`;
 }
@@ -206,13 +260,15 @@ app.get('/share/:token/download/:fileId', async (c) => {
   return streamR2File(c, share, target, forceDownload);
 });
 
-// 纯直链下载（/d/:token 与 /d/:token/:filename）
+// 直连访问（/d/:token 与 /d/:token/:filename）
+// 图片、文档（txt/md/json/pdf 等）与音视频默认 inline：浏览器直接打开预览，下载工具（IDM/curl/wget）直接下载；
+// 二进制文件（exe/zip 等）或带 ?dl=1 时强制 attachment 下载。
 export async function serveDirectShare(
   c: Context<{ Bindings: Env }>,
   token: string
 ): Promise<Response> {
   const code = String(c.req.query('code') || '');
-  const inline = c.req.query('inline') === '1';
+  const forceDownload = c.req.query('dl') === '1';
   const result = await loadShare(c.env.DB, token, code, 'direct');
   if ('error' in result) return c.text(result.error, result.status);
 
@@ -220,7 +276,7 @@ export async function serveDirectShare(
   if (target.kind !== 'file' || !target.r2_key) {
     return c.text('文件夹分享不支持直连下载，请使用分享链接浏览', 400);
   }
-  return streamR2File(c, share, target, !inline);
+  return streamR2File(c, share, target, forceDownload);
 }
 
 async function streamR2File(
@@ -229,7 +285,17 @@ async function streamR2File(
   target: Row,
   forceDownload: boolean
 ): Promise<Response> {
-  const disposition = dispositionFor(target.mime, target.name, forceDownload);
+  const effectiveMime = inferPreviewMime(target.name, target.mime);
+  const disposition = dispositionFor(effectiveMime, target.name, forceDownload);
+  const applyCommonHeaders = (headers: Headers) => {
+    headers.set('content-type', effectiveMime);
+    headers.set('content-disposition', disposition);
+    headers.set('accept-ranges', 'bytes');
+    headers.set('cache-control', 'no-store');
+    if (effectiveMime === 'image/svg+xml') {
+      headers.set('content-security-policy', 'sandbox');
+    }
+  };
 
   if (c.req.method === 'HEAD') {
     const head = await c.env.BUCKET.head(target.r2_key!);
@@ -237,10 +303,8 @@ async function streamR2File(
     const headers = new Headers();
     head.writeHttpMetadata(headers);
     headers.set('etag', head.httpEtag);
-    headers.set('content-disposition', disposition);
-    headers.set('accept-ranges', 'bytes');
+    applyCommonHeaders(headers);
     headers.set('content-length', String(head.size));
-    headers.set('cache-control', 'no-store');
     return new Response(null, { status: 200, headers });
   }
 
@@ -292,11 +356,9 @@ async function streamR2File(
     const headers = new Headers();
     obj.writeHttpMetadata(headers);
     headers.set('etag', obj.httpEtag);
-    headers.set('content-disposition', disposition);
-    headers.set('accept-ranges', 'bytes');
+    applyCommonHeaders(headers);
     headers.set('content-range', `bytes ${rangeStart}-${rangeEnd}/${target.size}`);
     headers.set('content-length', String(length));
-    headers.set('cache-control', 'no-store');
     return new Response(obj.body, { status: 206, headers });
   }
 
@@ -305,10 +367,8 @@ async function streamR2File(
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
   headers.set('etag', obj.httpEtag);
-  headers.set('content-disposition', disposition);
-  headers.set('accept-ranges', 'bytes');
+  applyCommonHeaders(headers);
   headers.set('content-length', String(obj.size));
-  headers.set('cache-control', 'no-store');
   return new Response(obj.body, { status: 200, headers });
 }
 
