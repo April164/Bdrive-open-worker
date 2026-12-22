@@ -12,17 +12,108 @@
 <meta name="apple-mobile-web-app-title" content="Sixteen网盘" />
 <script src="/js/pwa.js" defer></script>
 <title>Sixteen网盘</title>
-<link rel="stylesheet" href="/css/landing.css" />
 <style>
-  body { min-height: 100vh; display: flex; flex-direction: column; }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background: #070b18;
+    color: #eaf0ff;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background-image:
+      radial-gradient(900px 460px at 50% -10%, rgba(79, 70, 229, 0.24), transparent 65%),
+      radial-gradient(600px 360px at 85% 15%, rgba(56, 189, 248, 0.10), transparent 60%),
+      linear-gradient(rgba(120, 145, 255, 0.04) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(120, 145, 255, 0.04) 1px, transparent 1px);
+    background-size: auto, auto, 44px 44px, 44px 44px;
+  }
+  a { text-decoration: none; color: inherit; }
+
+  /* 顶部导航栏：水平左右对齐 */
+  .top-nav {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: rgba(7, 11, 24, 0.78);
+    backdrop-filter: saturate(160%) blur(16px);
+    border-bottom: 1px solid rgba(148, 168, 255, 0.12);
+  }
+  .top-nav-in {
+    max-width: 1120px;
+    margin: 0 auto;
+    height: 64px;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 18px;
+    font-weight: 700;
+    color: #fff;
+    white-space: nowrap;
+  }
+  .brand img {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    display: block;
+    box-shadow: 0 6px 18px rgba(59, 130, 246, 0.4);
+  }
+  .btn-main {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 9px 20px;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #fff;
+    background: linear-gradient(135deg, #3b82f6, #6366f1 55%, #7c3aed);
+    box-shadow: 0 8px 24px rgba(79, 70, 229, 0.42);
+    transition: transform .15s ease, box-shadow .15s ease;
+    white-space: nowrap;
+  }
+  .btn-main:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 12px 30px rgba(79, 70, 229, 0.56);
+  }
+
+  /* 主体：居中紧凑头部 + 6 张核心特性卡片 */
   .mini-main {
     flex: 1;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 48px 20px 64px;
+    padding: 44px 24px 64px;
   }
-  .mini-wrap { width: 100%; max-width: 1060px; }
+  .mini-wrap {
+    width: 100%;
+    max-width: 1080px;
+  }
+  .mini-hero {
+    text-align: center;
+    margin-bottom: 36px;
+  }
+  .mini-hero h1 {
+    margin: 0 0 10px;
+    font-size: clamp(26px, 3.2vw, 36px);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: #fff;
+  }
+  .mini-hero p {
+    margin: 0;
+    font-size: 15px;
+    color: #94a3c8;
+  }
   .mini-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -41,11 +132,16 @@
     box-shadow: 0 14px 34px rgba(15, 23, 60, 0.45);
   }
   .mini-ico {
-    width: 42px; height: 42px; border-radius: 11px;
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
     background: rgba(59, 130, 246, 0.14);
     border: 1px solid rgba(148, 168, 255, 0.18);
-    display: inline-flex; align-items: center; justify-content: center;
-    font-size: 20px; margin-bottom: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    margin-bottom: 14px;
   }
   .mini-card h3 {
     margin: 0 0 8px;
@@ -63,6 +159,7 @@
     .mini-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 560px) {
+    .top-nav-in { padding: 0 16px; }
     .mini-grid { grid-template-columns: 1fr; }
     .mini-main { padding: 28px 16px 40px; }
   }
@@ -70,23 +167,24 @@
 </head>
 <body>
 
-<!-- 极简顶部栏：仅 Logo + 网盘名 + 登录 -->
-<header class="lp-nav">
-  <div class="lp-container lp-nav-inner">
+<header class="top-nav">
+  <div class="top-nav-in">
     <a class="brand" href="/">
-      <img class="logo" src="/icons/logo.svg" alt="Sixteen网盘" style="background:none" />
+      <img src="/icons/logo.svg" alt="Sixteen网盘" />
       <span id="site-title">Sixteen网盘</span>
     </a>
-    <div style="flex:1"></div>
-    <div class="actions" id="nav-actions">
-      <a class="lp-btn lp-btn-primary" href="/login.html">登录</a>
+    <div id="nav-actions">
+      <a class="btn-main" href="/login.html">登录</a>
     </div>
   </div>
 </header>
 
-<!-- 极简核心特性卡片（6项） -->
 <main class="mini-main">
   <div class="mini-wrap">
+    <div class="mini-hero">
+      <h1 id="hero-title">Sixteen网盘</h1>
+      <p>纯净、高速的私人云存储与免登录直链分享空间</p>
+    </div>
     <div class="mini-grid">
       <div class="mini-card">
         <div class="mini-ico">🔗</div>
@@ -128,13 +226,15 @@
       document.title = d.site_name;
       const el = document.getElementById('site-title');
       if (el) el.textContent = d.site_name;
+      const h1 = document.getElementById('hero-title');
+      if (h1) h1.textContent = d.site_name;
     }
   }).catch(() => {});
 
   fetch('/api/auth/me', { credentials: 'same-origin' }).then((r) => r.ok ? r.json() : null).then((d) => {
     if (d && d.user) {
       const box = document.getElementById('nav-actions');
-      if (box) box.innerHTML = '<a class="lp-btn lp-btn-primary" href="/drive.html">进入网盘 →</a>';
+      if (box) box.innerHTML = '<a class="btn-main" href="/drive.html">进入网盘 →</a>';
     }
   }).catch(() => {});
 </script>
