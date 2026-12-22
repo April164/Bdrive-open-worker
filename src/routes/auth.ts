@@ -4,21 +4,30 @@ import {
   authCookie,
   clearCookie,
   hashPassword,
-  isValidEmail,
   requireAuth,
   verifyPassword,
   issueToken,
 } from '../auth';
 import { getQuotaInfo, type UserRow } from '../files';
-import {
-  CodeRateLimited,
-  consumeEmailCode,
-  issueEmailCode,
-  passwordCodeEmail,
-  sendSystemMail,
-} from '../mail';
 
 const app = new Hono<{ Bindings: Env }>();
+
+// 首次部署空库时自动初始化默认管理员：admin / admin（最高权限，10240 MB 永久拉满）
+async function ensureDefaultAdmin(db: D1Database): Promise<void> {
+  const row = await first<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM users');
+  if ((row?.n ?? 0) > 0) return;
+  const hash = await hashPassword('admin');
+  await run(
+    db,
+    "INSERT OR IGNORE INTO users (email, password, name, role, status) VALUES ('admin', ?, 'admin', 'admin', 'active')",
+    [hash]
+  );
+  await run(
+    db,
+    `INSERT INTO settings (key, value) VALUES ('free_quota_mb', '10240'), ('free_max_file_mb', '10240')
+     ON CONFLICT(key) DO NOTHING`
+  );
+}
 
 async function publicMe(env: Env, userId: number) {
   const user = await first<UserRow>(env.DB, 'SELECT * FROM users WHERE id = ?', [userId]);
@@ -26,61 +35,38 @@ async function publicMe(env: Env, userId: number) {
   const quota = await getQuotaInfo(env.DB, user);
   return {
     id: user.id,
+    username: user.email,
     email: user.email,
-    name: user.name,
+    name: user.name || user.email,
     role: user.role,
     status: user.status,
-    membership_tier: quota.tier,
-    tier_name: quota.tierName,
-    membership_expires_at: quota.expiresAt,
     quota_mb: quota.quotaMb,
     max_file_mb: quota.maxFileMb,
     used_bytes: quota.usedBytes,
   };
 }
 
-app.post('/register', async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const email = String(body.email || '').trim().toLowerCase();
-  const password = String(body.password || '');
-  const name = String(body.name || '').trim().slice(0, 50);
-
-  if (!isValidEmail(email)) return c.json({ error: '邮箱格式不正确' }, 400);
-  if (password.length < 6 || password.length > 100)
-    return c.json({ error: '密码长度需为 6-100 位' }, 400);
-
-  const exists = await first<{ id: number }>(c.env.DB, 'SELECT id FROM users WHERE email = ?', [email]);
-  if (exists) return c.json({ error: '该邮箱已注册' }, 409);
-
-  const hash = await hashPassword(password);
-  const result = await run(
-    c.env.DB,
-    'INSERT INTO users (email, password, name) VALUES (?, ?, ?)',
-    [email, hash, name || email.split('@')[0]]
-  );
-  const id = Number(result.meta.last_row_id);
-  const token = await issueToken(c.env, { id, email, role: 'user', name: name || email.split('@')[0] });
-
-  const res = c.json({ ok: true, user: await publicMe(c.env, id) });
-  res.headers.append('Set-Cookie', authCookie(token));
-  return res;
+// 个人网盘关闭公开注册
+app.post('/register', (c) => {
+  return c.json({ error: '个人网盘已关闭对外注册' }, 403);
 });
 
 app.post('/login', async (c) => {
+  await ensureDefaultAdmin(c.env.DB);
   const body = await c.req.json().catch(() => ({}));
-  const email = String(body.email || '').trim().toLowerCase();
+  const account = String(body.username || body.email || '').trim();
   const password = String(body.password || '');
-  if (!email || !password) return c.json({ error: '请输入邮箱和密码' }, 400);
+  if (!account || !password) return c.json({ error: '请输入用户名和密码' }, 400);
 
   const user = await first<UserRow & { password: string }>(
     c.env.DB,
-    'SELECT * FROM users WHERE email = ?',
-    [email]
+    'SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1',
+    [account]
   );
-  if (!user) return c.json({ error: '邮箱或密码错误' }, 401);
+  if (!user) return c.json({ error: '用户名或密码错误' }, 401);
   const ok = await verifyPassword(password, user.password);
-  if (!ok) return c.json({ error: '邮箱或密码错误' }, 401);
-  if (user.status === 'banned') return c.json({ error: '账号已被封禁，请联系管理员' }, 403);
+  if (!ok) return c.json({ error: '用户名或密码错误' }, 401);
+  if (user.status === 'banned') return c.json({ error: '账号已被禁用' }, 403);
 
   const token = await issueToken(c.env, { id: user.id, email: user.email, role: user.role, name: user.name });
   const res = c.json({ ok: true, user: await publicMe(c.env, user.id) });
@@ -102,56 +88,69 @@ app.get('/me', async (c) => {
   return c.json({ user: me });
 });
 
-// ---- 修改密码（邮箱验证码，验证码仅发往账号绑定邮箱）----
-app.post('/password/code', async (c) => {
-  const token = await requireAuth(c);
-  if (token instanceof Response) return token;
-  const user = await first<{ email: string }>(c.env.DB, 'SELECT email FROM users WHERE id = ?', [token.uid]);
-  if (!user) return c.json({ error: '账号不存在' }, 404);
-  const ip = c.req.header('CF-Connecting-IP') || '';
-  try {
-    const { code } = await issueEmailCode(c.env.DB, user.email, 'change_password', ip);
-    const brand = (await getSetting(c.env.DB, 'site_name', 'BDrive 商务网盘')) || 'BDrive 商务网盘';
-    await sendSystemMail(c.env, {
-      to: user.email,
-      subject: '【BDrive】修改密码验证码',
-      html: passwordCodeEmail(brand, code),
-    });
-    return c.json({ ok: true, hint: '验证码已发送至账号绑定邮箱' });
-  } catch (e) {
-    if (e instanceof CodeRateLimited) return c.json({ error: e.message }, 429);
-    return c.json({ error: '邮件发送失败，请稍后重试或联系管理员检查 SMTP 配置' }, 502);
-  }
-});
-
-app.post('/password/change', async (c) => {
+// ---- 直接修改管理员用户名 / 密码（验证当前密码，无需邮箱验证码） ----
+app.post('/account/update', async (c) => {
   const token = await requireAuth(c);
   if (token instanceof Response) return token;
   const body = await c.req.json().catch(() => ({}));
-  const code = String(body.code || '').trim();
+  const currentPassword = String(body.current_password || '');
+  const newUsername = String(body.new_username || '').trim();
   const newPassword = String(body.new_password || '');
-  if (!/^\d{6}$/.test(code)) return c.json({ error: '请输入 6 位邮箱验证码' }, 400);
-  if (newPassword.length < 6 || newPassword.length > 100)
-    return c.json({ error: '新密码长度需为 6-100 位' }, 400);
 
-  const user = await first<{ email: string }>(c.env.DB, 'SELECT email FROM users WHERE id = ?', [token.uid]);
+  if (!currentPassword) return c.json({ error: '请输入当前密码以验证身份' }, 400);
+
+  const user = await first<UserRow & { password: string }>(
+    c.env.DB,
+    'SELECT * FROM users WHERE id = ?',
+    [token.uid]
+  );
   if (!user) return c.json({ error: '账号不存在' }, 404);
-  const okCode = await consumeEmailCode(c.env.DB, user.email, code, 'change_password');
-  if (!okCode) return c.json({ error: '验证码错误或已过期' }, 400);
+  const ok = await verifyPassword(currentPassword, user.password);
+  if (!ok) return c.json({ error: '当前密码不正确' }, 401);
 
-  const hash = await hashPassword(newPassword);
-  await run(c.env.DB, 'UPDATE users SET password=?, updated_at=datetime(\'now\') WHERE id=?', [
-    hash,
-    token.uid,
-  ]);
-  return c.json({ ok: true });
+  const targetUsername = newUsername || user.email;
+  if (targetUsername.length < 2 || targetUsername.length > 64 || /\s/.test(targetUsername)) {
+    return c.json({ error: '用户名需为 2-64 位且不能包含空格' }, 400);
+  }
+  if (targetUsername.toLowerCase() !== user.email.toLowerCase()) {
+    const dup = await first<{ id: number }>(
+      c.env.DB,
+      'SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id != ? LIMIT 1',
+      [targetUsername, user.id]
+    );
+    if (dup) return c.json({ error: '该用户名已被占用' }, 409);
+  }
+
+  let nextHash = user.password;
+  if (newPassword) {
+    if (newPassword.length < 4 || newPassword.length > 100) {
+      return c.json({ error: '新密码长度需为 4-100 位' }, 400);
+    }
+    nextHash = await hashPassword(newPassword);
+  }
+
+  await run(
+    c.env.DB,
+    "UPDATE users SET email = ?, name = ?, password = ?, updated_at = datetime('now') WHERE id = ?",
+    [targetUsername, targetUsername, nextHash, user.id]
+  );
+
+  const freshToken = await issueToken(c.env, {
+    id: user.id,
+    email: targetUsername,
+    role: user.role,
+    name: targetUsername,
+  });
+  const res = c.json({ ok: true, user: await publicMe(c.env, user.id) });
+  res.headers.append('Set-Cookie', authCookie(freshToken));
+  return res;
 });
 
 app.get('/site', async (c) => {
   const keys = ['site_name', 'site_slogan', 'support_email'];
   const rows = await Promise.all(keys.map((k) => getSetting(c.env.DB, k, '')));
   return c.json({
-    site_name: rows[0],
+    site_name: rows[0] || 'Sixteen网盘',
     site_slogan: rows[1],
     support_email: rows[2],
   });

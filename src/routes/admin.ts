@@ -46,12 +46,13 @@ function paging(c: any): { page: number; size: number; offset: number } {
 
 // ---- 仪表盘 ----
 app.get('/stats', async (c) => {
-  const [users, banned, files, folders, shares, orders, paidOrders] = await Promise.all([
+  const [users, banned, files, folders, shares, shareDownloads, orders, paidOrders] = await Promise.all([
     first<{ n: number }>(c.env.DB, 'SELECT COUNT(*) n FROM users'),
     first<{ n: number }>(c.env.DB, "SELECT COUNT(*) n FROM users WHERE status='banned'"),
     first<{ n: number; s: number }>(c.env.DB, "SELECT COUNT(*) n, COALESCE(SUM(size),0) s FROM files WHERE kind='file'"),
     first<{ n: number }>(c.env.DB, "SELECT COUNT(*) n FROM files WHERE kind='folder'"),
     first<{ n: number }>(c.env.DB, "SELECT COUNT(*) n FROM shares WHERE status='active'"),
+    first<{ s: number }>(c.env.DB, 'SELECT COALESCE(SUM(downloads),0) s FROM shares'),
     first<{ n: number }>(c.env.DB, 'SELECT COUNT(*) n FROM orders'),
     first<{ n: number; s: number }>(c.env.DB, "SELECT COUNT(*) n, COALESCE(SUM(amount),0) s FROM orders WHERE status='paid'"),
   ]);
@@ -66,6 +67,7 @@ app.get('/stats', async (c) => {
     folders: folders?.n ?? 0,
     storage_bytes: files?.s ?? 0,
     active_shares: shares?.n ?? 0,
+    total_downloads: shareDownloads?.s ?? 0,
     orders: orders?.n ?? 0,
     paid_orders: paidOrders?.n ?? 0,
     revenue: paidOrders?.s ?? 0,
