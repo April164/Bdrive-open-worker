@@ -206,6 +206,159 @@ app.put('/upload', async (c) => {
   return c.json({ ok: true, file: created ? serializeFile(created) : null });
 });
 
+// ---- 大文件分片上传（R2 Multipart，突破单请求 100MB 限制） ----
+const MULTIPART_CHUNK_BYTES = 20 * 1024 * 1024; // 20 MB/片（>= R2 5MB 要求，远低于 CF 100MB 限制）
+
+app.post('/upload/multipart/init', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+
+  const body = await c.req.json().catch(() => ({}));
+  let parentId: number | null =
+    body.parent_id === null || body.parent_id === undefined || body.parent_id === '' || body.parent_id === 0
+      ? null
+      : parseInt(String(body.parent_id), 10);
+  if (parentId != null) {
+    if (!Number.isInteger(parentId)) return c.json({ error: '目录参数无效' }, 400);
+    const parent = await getUserFile(c.env.DB, user.id, parentId);
+    if (!parent || parent.kind !== 'folder') return c.json({ error: '目标目录不存在' }, 404);
+  }
+
+  const name = sanitizeFileName(String(body.name || '未命名文件'));
+  const declaredSize = parseInt(String(body.size || '0'), 10);
+  if (!Number.isFinite(declaredSize) || declaredSize <= 0)
+    return c.json({ error: '缺少文件大小参数' }, 400);
+
+  const quota = await getQuotaInfo(c.env.DB, user);
+  const maxBytes = quota.maxFileMb * 1024 * 1024;
+  const quotaBytes = quota.quotaMb * 1024 * 1024;
+  if (declaredSize > maxBytes)
+    return c.json({ error: `单文件不能超过 ${quota.maxFileMb} MB，升级会员可上传更大文件` }, 413);
+  if (quota.usedBytes + declaredSize > quotaBytes)
+    return c.json({ error: '存储空间不足，请升级会员或清理文件' }, 507);
+
+  if (await nameExists(c.env.DB, user.id, parentId, name))
+    return c.json({ error: '同名文件已存在，请先重命名或删除原文件' }, 409);
+
+  const mime = String(body.mime || 'application/octet-stream').slice(0, 200);
+  const r2Key = `u${user.id}/${randHex(16)}/${name}`;
+  const mpu = await c.env.BUCKET.createMultipartUpload(r2Key, {
+    httpMetadata: { contentType: mime },
+  });
+
+  return c.json({
+    ok: true,
+    upload_id: mpu.uploadId,
+    key: mpu.key,
+    chunk_size: MULTIPART_CHUNK_BYTES,
+  });
+});
+
+app.put('/upload/multipart/part', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+
+  const uploadId = c.req.query('upload_id') || '';
+  const key = c.req.query('key') || '';
+  const partNumber = parseInt(c.req.query('part_number') || '0', 10);
+  if (!uploadId || !key || !key.startsWith(`u${user.id}/`))
+    return c.json({ error: '无效的分片上传凭证' }, 400);
+  if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000)
+    return c.json({ error: '分片序号无效' }, 400);
+  if (!c.req.raw.body)
+    return c.json({ error: '缺少分片内容' }, 400);
+
+  try {
+    const mpu = c.env.BUCKET.resumeMultipartUpload(key, uploadId);
+    const part = await mpu.uploadPart(partNumber, c.req.raw.body);
+    return c.json({ ok: true, partNumber: part.partNumber, etag: part.etag });
+  } catch (e: any) {
+    return c.json({ error: '分片写入失败：' + (e?.message || '请重试') }, 500);
+  }
+});
+
+app.post('/upload/multipart/complete', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+
+  const body = await c.req.json().catch(() => ({}));
+  const uploadId = String(body.upload_id || '');
+  const key = String(body.key || '');
+  if (!uploadId || !key || !key.startsWith(`u${user.id}/`))
+    return c.json({ error: '无效的分片上传凭证' }, 400);
+
+  let parentId: number | null =
+    body.parent_id === null || body.parent_id === undefined || body.parent_id === '' || body.parent_id === 0
+      ? null
+      : parseInt(String(body.parent_id), 10);
+  if (parentId != null) {
+    if (!Number.isInteger(parentId)) return c.json({ error: '目录参数无效' }, 400);
+    const parent = await getUserFile(c.env.DB, user.id, parentId);
+    if (!parent || parent.kind !== 'folder') return c.json({ error: '目标目录不存在' }, 404);
+  }
+
+  const name = sanitizeFileName(String(body.name || '未命名文件'));
+  const declaredSize = parseInt(String(body.size || '0'), 10);
+  const mime = String(body.mime || 'application/octet-stream').slice(0, 200);
+  const rawParts = Array.isArray(body.parts) ? body.parts : [];
+  if (!rawParts.length) return c.json({ error: '缺少分片列表' }, 400);
+
+  const parts: R2UploadedPart[] = rawParts
+    .map((p: any) => ({ partNumber: Number(p.partNumber), etag: String(p.etag || '') }))
+    .filter((p: R2UploadedPart) => Number.isInteger(p.partNumber) && p.partNumber >= 1 && p.etag)
+    .sort((a: R2UploadedPart, b: R2UploadedPart) => a.partNumber - b.partNumber);
+  if (!parts.length) return c.json({ error: '分片信息无效' }, 400);
+
+  const quota = await getQuotaInfo(c.env.DB, user);
+  const quotaBytes = quota.quotaMb * 1024 * 1024;
+  if (await nameExists(c.env.DB, user.id, parentId, name)) {
+    try { await c.env.BUCKET.resumeMultipartUpload(key, uploadId).abort(); } catch {}
+    return c.json({ error: '同名文件已存在，请先重命名或删除原文件' }, 409);
+  }
+
+  let obj: R2Object;
+  try {
+    const mpu = c.env.BUCKET.resumeMultipartUpload(key, uploadId);
+    obj = await mpu.complete(parts);
+  } catch (e: any) {
+    return c.json({ error: '合并分片失败：' + (e?.message || '请重试') }, 500);
+  }
+
+  const actualSize = obj.size;
+  if (declaredSize > 0 && actualSize !== declaredSize) {
+    await c.env.BUCKET.delete(key);
+    return c.json({ error: '上传大小与声明不一致，请重试' }, 400);
+  }
+  if (quota.usedBytes + actualSize > quotaBytes) {
+    await c.env.BUCKET.delete(key);
+    return c.json({ error: '存储空间不足，请升级会员或清理文件' }, 507);
+  }
+
+  const result = await run(
+    c.env.DB,
+    'INSERT INTO files (user_id, parent_id, name, kind, size, mime, r2_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [user.id, parentId, name, 'file', actualSize, mime, key]
+  );
+  const created = await first<FileRow>(c.env.DB, 'SELECT * FROM files WHERE id = ?', [
+    Number(result.meta.last_row_id),
+  ]);
+  return c.json({ ok: true, file: created ? serializeFile(created) : null });
+});
+
+app.post('/upload/multipart/abort', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const body = await c.req.json().catch(() => ({}));
+  const uploadId = String(body.upload_id || '');
+  const key = String(body.key || '');
+  if (!uploadId || !key || !key.startsWith(`u${user.id}/`))
+    return c.json({ error: '无效参数' }, 400);
+  try {
+    await c.env.BUCKET.resumeMultipartUpload(key, uploadId).abort();
+  } catch { /* ignore */ }
+  return c.json({ ok: true });
+});
+
 // ---- 下载（支持 Range，便于视频/音频拖动） ----
 app.get('/:id/download', async (c) => {
   const user = await loadUser(c);
