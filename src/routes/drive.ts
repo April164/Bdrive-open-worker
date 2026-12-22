@@ -412,7 +412,8 @@ app.get('/:id/download', async (c) => {
   headers.set('etag', obj.httpEtag);
   headers.set('content-disposition', disposition);
   headers.set('accept-ranges', 'bytes');
-  headers.set('cache-control', 'private, max-age=3600');
+  headers.set('content-length', String(obj.size));
+  headers.set('cache-control', 'no-store');
   return new Response(obj.body, { status: 200, headers });
 });
 
