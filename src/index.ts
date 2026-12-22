@@ -31,15 +31,17 @@ app.route('/api/admin', adminRoutes);
 app.route('/support', supportRoutes);
 app.get('/support', (c) => c.redirect('/support/', 302));
 
-// 短链直达：无提取码的单文件直接流式下载；文件夹或带提取码则跳转分享页
-app.get('/s/:token', (c) => serveDirectShare(c, c.req.param('token'), { fallbackToPage: true }));
-app.on('HEAD', '/s/:token', (c) => serveDirectShare(c, c.req.param('token'), { fallbackToPage: true }));
+// 分享链接（/s/:token → 访客分享页，预览与下载）
+app.get('/s/:token', (c) => {
+  const token = encodeURIComponent(c.req.param('token'));
+  return c.redirect(`/share.html?token=${token}`, 302);
+});
 
-// 纯直链下载（永不跳转 HTML，适合浏览器直下 / IDM / curl / wget）
-app.get('/d/:token', (c) => serveDirectShare(c, c.req.param('token'), { fallbackToPage: false }));
-app.on('HEAD', '/d/:token', (c) => serveDirectShare(c, c.req.param('token'), { fallbackToPage: false }));
-app.get('/d/:token/:filename', (c) => serveDirectShare(c, c.req.param('token'), { fallbackToPage: false }));
-app.on('HEAD', '/d/:token/:filename', (c) => serveDirectShare(c, c.req.param('token'), { fallbackToPage: false }));
+// 直连链接（/d/:token 与 /d/:token/:filename → 直接流式下载，不经过中间页）
+app.get('/d/:token', (c) => serveDirectShare(c, c.req.param('token')));
+app.on('HEAD', '/d/:token', (c) => serveDirectShare(c, c.req.param('token')));
+app.get('/d/:token/:filename', (c) => serveDirectShare(c, c.req.param('token')));
+app.on('HEAD', '/d/:token/:filename', (c) => serveDirectShare(c, c.req.param('token')));
 
 app.all('*', async (c) => {
   if (c.req.path.startsWith('/api/')) return c.json({ error: '接口不存在' }, 404);
