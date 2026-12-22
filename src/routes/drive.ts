@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { Env, first, json, query, run, stmt, genOrderNo as _no, randHex } from '../lib';
+import { Env, first, json, query, run, randHex } from '../lib';
 import { requireAuth } from '../auth';
 import {
   FileRow,
@@ -18,14 +18,51 @@ const app = new Hono<{ Bindings: Env }>();
 type ShareRow = {
   id: number;
   token: string;
+  user_id: number;
   file_id: number;
   passcode: string | null;
   expires_at: string | null;
+  direct_expires_at: string | null;
+  share_enabled: number;
+  direct_enabled: number;
+  views: number;
   downloads: number;
   max_downloads: number | null;
   status: string;
   created_at: string;
 };
+
+type VersionRow = {
+  id: number;
+  file_id: number;
+  user_id: number;
+  version_no: number;
+  name: string;
+  size: number;
+  mime: string;
+  r2_key: string;
+  created_at: string;
+};
+
+const CATEGORY_EXTS: Record<string, string[]> = {
+  image: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'ico', 'heic', 'avif'],
+  video: ['mp4', 'mov', 'avi', 'mkv', 'webm', 'flv', 'm4v', 'wmv', 'ts', 'rmvb'],
+  audio: ['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg', 'wma', 'opus'],
+  doc: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'csv', 'rtf', 'json', 'xml'],
+};
+
+function matchesCategory(name: string, mime: string, cat: string): boolean {
+  const m = /\.([a-z0-9]+)$/i.exec(name || '');
+  const ext = m ? m[1].toLowerCase() : '';
+  const list = CATEGORY_EXTS[cat];
+  if (!list) return true;
+  if (list.includes(ext)) return true;
+  if (cat === 'image' && mime.startsWith('image/')) return true;
+  if (cat === 'video' && mime.startsWith('video/')) return true;
+  if (cat === 'audio' && mime.startsWith('audio/')) return true;
+  if (cat === 'doc' && (mime.startsWith('text/') || mime === 'application/pdf')) return true;
+  return false;
+}
 
 async function loadUser(c: any): Promise<UserRow | Response> {
   const token = await requireAuth(c);
@@ -35,16 +72,16 @@ async function loadUser(c: any): Promise<UserRow | Response> {
   return user;
 }
 
-// 递归向上查祖先，返回面包屑（根 → 当前父级）
 async function breadcrumbs(db: D1Database, parentId: number | null): Promise<{ id: number; name: string }[]> {
   if (parentId == null) return [];
   const rows = await query<{ id: number; name: string; depth: number }>(
     db,
     `WITH RECURSIVE chain(id, name, parent_id, depth) AS (
-       SELECT id, name, parent_id, 0 FROM files WHERE id = ?
+       SELECT id, name, parent_id, 0 FROM files WHERE id = ? AND deleted_at IS NULL
        UNION ALL
        SELECT f.id, f.name, f.parent_id, ch.depth + 1
        FROM files f JOIN chain ch ON ch.parent_id = f.id
+       WHERE f.deleted_at IS NULL
      )
      SELECT id, name, depth FROM chain ORDER BY depth DESC`,
     [parentId]
@@ -52,7 +89,14 @@ async function breadcrumbs(db: D1Database, parentId: number | null): Promise<{ i
   return rows.map((r) => ({ id: r.id, name: r.name }));
 }
 
-function serializeFile(f: FileRow & { share_token?: string | null }) {
+function serializeFile(
+  f: FileRow & {
+    share_token?: string | null;
+    share_enabled?: number | null;
+    direct_enabled?: number | null;
+    version_count?: number | null;
+  }
+) {
   return {
     id: f.id,
     parent_id: f.parent_id,
@@ -60,16 +104,115 @@ function serializeFile(f: FileRow & { share_token?: string | null }) {
     kind: f.kind,
     size: f.size,
     mime: f.mime,
+    downloads: f.downloads ?? 0,
+    version_count: f.version_count ?? 0,
     created_at: f.created_at,
     updated_at: f.updated_at,
+    deleted_at: f.deleted_at ?? null,
     share_token: f.share_token ?? null,
+    share_enabled: f.share_enabled ?? null,
+    direct_enabled: f.direct_enabled ?? null,
   };
 }
 
-// ---- 列表 ----
+// 查找同目录同名活跃项
+async function findSameNameActive(
+  db: D1Database,
+  userId: number,
+  parentId: number | null,
+  name: string
+): Promise<FileRow | null> {
+  if (parentId == null) {
+    return await first<FileRow>(
+      db,
+      'SELECT * FROM files WHERE user_id = ? AND parent_id IS NULL AND deleted_at IS NULL AND name = ? LIMIT 1',
+      [userId, name]
+    );
+  }
+  return await first<FileRow>(
+    db,
+    'SELECT * FROM files WHERE user_id = ? AND parent_id = ? AND deleted_at IS NULL AND name = ? LIMIT 1',
+    [userId, parentId, name]
+  );
+}
+
+// 同名文件覆盖时，自动归档旧版本到 file_versions
+async function saveOrUpdateUploadedFile(
+  db: D1Database,
+  userId: number,
+  parentId: number | null,
+  name: string,
+  actualSize: number,
+  mime: string,
+  r2Key: string
+): Promise<FileRow | null> {
+  const existing = await findSameNameActive(db, userId, parentId, name);
+  if (existing && existing.kind === 'file' && existing.r2_key) {
+    const vRow = await first<{ m: number }>(
+      db,
+      'SELECT COALESCE(MAX(version_no), 0) AS m FROM file_versions WHERE file_id = ?',
+      [existing.id]
+    );
+    const nextVer = (vRow?.m ?? 0) + 1;
+    await run(
+      db,
+      'INSERT INTO file_versions (file_id, user_id, version_no, name, size, mime, r2_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [existing.id, userId, nextVer, existing.name, existing.size, existing.mime, existing.r2_key, existing.updated_at || existing.created_at]
+    );
+    await run(
+      db,
+      "UPDATE files SET size = ?, mime = ?, r2_key = ?, updated_at = datetime('now') WHERE id = ?",
+      [actualSize, mime, r2Key, existing.id]
+    );
+    return await first<FileRow>(db, 'SELECT * FROM files WHERE id = ?', [existing.id]);
+  }
+  const result = await run(
+    db,
+    'INSERT INTO files (user_id, parent_id, name, kind, size, mime, r2_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [userId, parentId, name, 'file', actualSize, mime, r2Key]
+  );
+  return await first<FileRow>(db, 'SELECT * FROM files WHERE id = ?', [Number(result.meta.last_row_id)]);
+}
+
+// ---- 列表（支持目录与分类筛选：image/video/audio/doc） ----
 app.get('/list', async (c) => {
   const user = await loadUser(c);
   if (user instanceof Response) return user;
+
+  const category = String(c.req.query('category') || '').trim().toLowerCase();
+  const quota = await getQuotaInfo(c.env.DB, user);
+
+  if (category && CATEGORY_EXTS[category]) {
+    const rows = await query<
+      FileRow & { share_token: string | null; share_enabled: number | null; direct_enabled: number | null; version_count: number }
+    >(
+      c.env.DB,
+      `SELECT f.*,
+              sh.token AS share_token, sh.share_enabled, sh.direct_enabled,
+              (SELECT COUNT(*) FROM file_versions fv WHERE fv.file_id = f.id) AS version_count
+       FROM files f
+       LEFT JOIN shares sh ON sh.file_id = f.id AND sh.status = 'active'
+       WHERE f.user_id = ? AND f.kind = 'file' AND f.deleted_at IS NULL
+       ORDER BY f.updated_at DESC, f.id DESC`,
+      [user.id]
+    );
+    const filtered = rows.filter((r) => matchesCategory(r.name, r.mime, category));
+    return c.json({
+      parent_id: null,
+      category,
+      breadcrumbs: [],
+      folders: [],
+      files: filtered.map(serializeFile),
+      quota: {
+        tier: quota.tier,
+        tier_name: quota.tierName,
+        expires_at: quota.expiresAt,
+        quota_mb: quota.quotaMb,
+        max_file_mb: quota.maxFileMb,
+        used_bytes: quota.usedBytes,
+      },
+    });
+  }
 
   const pidParam = c.req.query('parent_id');
   let parentId: number | null = null;
@@ -81,16 +224,19 @@ app.get('/list', async (c) => {
   }
 
   const crumbs = await breadcrumbs(c.env.DB, parentId);
-  const rows = await query<FileRow & { share_token: string | null }>(
+  const rows = await query<
+    FileRow & { share_token: string | null; share_enabled: number | null; direct_enabled: number | null; version_count: number }
+  >(
     c.env.DB,
-    `SELECT f.*, sh.token AS share_token
+    `SELECT f.*,
+            sh.token AS share_token, sh.share_enabled, sh.direct_enabled,
+            (SELECT COUNT(*) FROM file_versions fv WHERE fv.file_id = f.id) AS version_count
      FROM files f
      LEFT JOIN shares sh ON sh.file_id = f.id AND sh.status = 'active'
-     WHERE f.user_id = ? AND ${parentId == null ? 'f.parent_id IS NULL' : 'f.parent_id = ?'}
+     WHERE f.user_id = ? AND f.deleted_at IS NULL AND ${parentId == null ? 'f.parent_id IS NULL' : 'f.parent_id = ?'}
      ORDER BY f.kind DESC, f.id DESC`,
     parentId == null ? [user.id] : [user.id, parentId]
   );
-  const quota = await getQuotaInfo(c.env.DB, user);
 
   return c.json({
     parent_id: parentId,
@@ -115,9 +261,17 @@ app.get('/search', async (c) => {
   const q = String(c.req.query('q') || '').trim().slice(0, 100);
   if (!q) return c.json({ files: [] });
   const like = '%' + q.replace(/[%_]/g, (m) => '\\' + m) + '%';
-  const rows = await query<FileRow>(
+  const rows = await query<
+    FileRow & { share_token: string | null; share_enabled: number | null; direct_enabled: number | null; version_count: number }
+  >(
     c.env.DB,
-    "SELECT * FROM files WHERE user_id = ? AND name LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 50",
+    `SELECT f.*,
+            sh.token AS share_token, sh.share_enabled, sh.direct_enabled,
+            (SELECT COUNT(*) FROM file_versions fv WHERE fv.file_id = f.id) AS version_count
+     FROM files f
+     LEFT JOIN shares sh ON sh.file_id = f.id AND sh.status = 'active'
+     WHERE f.user_id = ? AND f.deleted_at IS NULL AND f.name LIKE ? ESCAPE '\\'
+     ORDER BY f.id DESC LIMIT 50`,
     [user.id, like]
   );
   return c.json({ files: rows.map(serializeFile) });
@@ -147,7 +301,7 @@ app.post('/folder', async (c) => {
   return c.json({ ok: true, id: Number(result.meta.last_row_id) });
 });
 
-// ---- 上传文件（流式直传 R2） ----
+// ---- 上传文件（小文件直传 R2，同名文件自动保留历史版本） ----
 app.put('/upload', async (c) => {
   const user = await loadUser(c);
   if (user instanceof Response) return user;
@@ -171,17 +325,17 @@ app.put('/upload', async (c) => {
   const maxBytes = quota.maxFileMb * 1024 * 1024;
   const quotaBytes = quota.quotaMb * 1024 * 1024;
   if (declaredSize > maxBytes)
-    return c.json({ error: `单文件不能超过 ${quota.maxFileMb} MB，升级会员可上传更大文件` }, 413);
+    return c.json({ error: `单文件不能超过 ${quota.maxFileMb} MB` }, 413);
   if (quota.usedBytes + declaredSize > quotaBytes)
-    return c.json({ error: '存储空间不足，请升级会员或清理文件' }, 507);
+    return c.json({ error: '存储空间不足，请清理文件或回收站' }, 507);
 
-  if (await nameExists(c.env.DB, user.id, parentId, name))
-    return c.json({ error: '同名文件已存在，请先重命名或删除原文件' }, 409);
+  const existing = await findSameNameActive(c.env.DB, user.id, parentId, name);
+  if (existing && existing.kind === 'folder')
+    return c.json({ error: '同名文件夹已存在' }, 409);
 
   const mime = (c.req.query('mime') || 'application/octet-stream').slice(0, 200);
   const r2Key = `u${user.id}/${randHex(16)}/${name}`;
 
-  // 流式写入 R2
   const obj = await c.env.BUCKET.put(r2Key, c.req.raw.body, {
     httpMetadata: { contentType: mime },
   });
@@ -192,22 +346,15 @@ app.put('/upload', async (c) => {
   }
   if (quota.usedBytes + actualSize > quotaBytes) {
     await c.env.BUCKET.delete(r2Key);
-    return c.json({ error: '存储空间不足，请升级会员或清理文件' }, 507);
+    return c.json({ error: '存储空间不足，请清理文件或回收站' }, 507);
   }
 
-  const result = await run(
-    c.env.DB,
-    'INSERT INTO files (user_id, parent_id, name, kind, size, mime, r2_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    [user.id, parentId, name, 'file', actualSize, mime, r2Key]
-  );
-  const created = await first<FileRow>(c.env.DB, 'SELECT * FROM files WHERE id = ?', [
-    Number(result.meta.last_row_id),
-  ]);
+  const created = await saveOrUpdateUploadedFile(c.env.DB, user.id, parentId, name, actualSize, mime, r2Key);
   return c.json({ ok: true, file: created ? serializeFile(created) : null });
 });
 
-// ---- 大文件分片上传（R2 Multipart，突破单请求 100MB 限制） ----
-const MULTIPART_CHUNK_BYTES = 20 * 1024 * 1024; // 20 MB/片（>= R2 5MB 要求，远低于 CF 100MB 限制）
+// ---- 大文件分片上传（R2 Multipart，每片 10 MB，支持暂停/继续与多 GB 上传） ----
+const MULTIPART_CHUNK_BYTES = 10 * 1024 * 1024;
 
 app.post('/upload/multipart/init', async (c) => {
   const user = await loadUser(c);
@@ -233,12 +380,13 @@ app.post('/upload/multipart/init', async (c) => {
   const maxBytes = quota.maxFileMb * 1024 * 1024;
   const quotaBytes = quota.quotaMb * 1024 * 1024;
   if (declaredSize > maxBytes)
-    return c.json({ error: `单文件不能超过 ${quota.maxFileMb} MB，升级会员可上传更大文件` }, 413);
+    return c.json({ error: `单文件不能超过 ${quota.maxFileMb} MB` }, 413);
   if (quota.usedBytes + declaredSize > quotaBytes)
-    return c.json({ error: '存储空间不足，请升级会员或清理文件' }, 507);
+    return c.json({ error: '存储空间不足，请清理文件或回收站' }, 507);
 
-  if (await nameExists(c.env.DB, user.id, parentId, name))
-    return c.json({ error: '同名文件已存在，请先重命名或删除原文件' }, 409);
+  const existing = await findSameNameActive(c.env.DB, user.id, parentId, name);
+  if (existing && existing.kind === 'folder')
+    return c.json({ error: '同名文件夹已存在' }, 409);
 
   const mime = String(body.mime || 'application/octet-stream').slice(0, 200);
   const r2Key = `u${user.id}/${randHex(16)}/${name}`;
@@ -311,9 +459,10 @@ app.post('/upload/multipart/complete', async (c) => {
 
   const quota = await getQuotaInfo(c.env.DB, user);
   const quotaBytes = quota.quotaMb * 1024 * 1024;
-  if (await nameExists(c.env.DB, user.id, parentId, name)) {
+  const existing = await findSameNameActive(c.env.DB, user.id, parentId, name);
+  if (existing && existing.kind === 'folder') {
     try { await c.env.BUCKET.resumeMultipartUpload(key, uploadId).abort(); } catch {}
-    return c.json({ error: '同名文件已存在，请先重命名或删除原文件' }, 409);
+    return c.json({ error: '同名文件夹已存在' }, 409);
   }
 
   let obj: R2Object;
@@ -331,17 +480,10 @@ app.post('/upload/multipart/complete', async (c) => {
   }
   if (quota.usedBytes + actualSize > quotaBytes) {
     await c.env.BUCKET.delete(key);
-    return c.json({ error: '存储空间不足，请升级会员或清理文件' }, 507);
+    return c.json({ error: '存储空间不足，请清理文件或回收站' }, 507);
   }
 
-  const result = await run(
-    c.env.DB,
-    'INSERT INTO files (user_id, parent_id, name, kind, size, mime, r2_key) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    [user.id, parentId, name, 'file', actualSize, mime, key]
-  );
-  const created = await first<FileRow>(c.env.DB, 'SELECT * FROM files WHERE id = ?', [
-    Number(result.meta.last_row_id),
-  ]);
+  const created = await saveOrUpdateUploadedFile(c.env.DB, user.id, parentId, name, actualSize, mime, key);
   return c.json({ ok: true, file: created ? serializeFile(created) : null });
 });
 
@@ -359,7 +501,283 @@ app.post('/upload/multipart/abort', async (c) => {
   return c.json({ ok: true });
 });
 
-// ---- 下载（支持 Range，便于视频/音频拖动） ----
+// ---- 回收站（必须在 /:id 动态路由之前注册） ----
+app.get('/trash', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const rows = await query<FileRow>(
+    c.env.DB,
+    `SELECT f.* FROM files f
+     WHERE f.user_id = ? AND f.deleted_at IS NOT NULL
+       AND (f.parent_id IS NULL OR NOT EXISTS (
+         SELECT 1 FROM files p WHERE p.id = f.parent_id AND p.deleted_at IS NOT NULL
+       ))
+     ORDER BY f.deleted_at DESC, f.id DESC`,
+    [user.id]
+  );
+  return c.json({ items: rows.map(serializeFile) });
+});
+
+app.post('/trash/empty', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const deletedFiles = await query<FileRow>(
+    c.env.DB,
+    'SELECT * FROM files WHERE user_id = ? AND deleted_at IS NOT NULL',
+    [user.id]
+  );
+  if (!deletedFiles.length) return c.json({ ok: true, purged: 0 });
+  const ids = deletedFiles.map((f) => f.id);
+  const r2Keys: string[] = deletedFiles.filter((f) => f.kind === 'file' && f.r2_key).map((f) => f.r2_key!);
+
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const ph = chunk.map(() => '?').join(',');
+    const vers = await query<{ r2_key: string }>(
+      c.env.DB,
+      `SELECT r2_key FROM file_versions WHERE file_id IN (${ph})`,
+      chunk
+    );
+    vers.forEach((v) => { if (v.r2_key) r2Keys.push(v.r2_key); });
+    await run(c.env.DB, `DELETE FROM file_versions WHERE file_id IN (${ph})`, chunk);
+    await run(c.env.DB, `DELETE FROM shares WHERE file_id IN (${ph})`, chunk);
+    await run(c.env.DB, `DELETE FROM files WHERE id IN (${ph})`, chunk);
+  }
+  for (let i = 0; i < r2Keys.length; i += 100) {
+    await c.env.BUCKET.delete(r2Keys.slice(i, i + 100));
+  }
+  return c.json({ ok: true, purged: ids.length });
+});
+
+app.post('/trash/:id/restore', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const id = parseInt(c.req.param('id'), 10);
+  const file = await getUserFile(c.env.DB, user.id, id, true);
+  if (!file || !file.deleted_at) return c.json({ error: '回收站中找不到该项目' }, 404);
+
+  let targetParent = file.parent_id;
+  if (targetParent != null) {
+    const parent = await getUserFile(c.env.DB, user.id, targetParent, false);
+    if (!parent || parent.kind !== 'folder') targetParent = null;
+  }
+
+  let restoreName = file.name;
+  if (await nameExists(c.env.DB, user.id, targetParent, restoreName)) {
+    const dot = restoreName.lastIndexOf('.');
+    const stamp = Math.floor(Date.now() / 1000) % 10000;
+    restoreName =
+      file.kind === 'file' && dot > 0
+        ? `${restoreName.slice(0, dot)}_恢复${stamp}${restoreName.slice(dot)}`
+        : `${restoreName}_恢复${stamp}`;
+  }
+
+  const all = file.kind === 'folder' ? await collectDescendants(c.env.DB, user.id, id) : [file];
+  const ids = all.map((x) => x.id);
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const ph = chunk.map(() => '?').join(',');
+    await run(c.env.DB, `UPDATE files SET deleted_at = NULL WHERE id IN (${ph})`, chunk);
+  }
+  await run(c.env.DB, "UPDATE files SET parent_id = ?, name = ?, updated_at = datetime('now') WHERE id = ?", [
+    targetParent,
+    restoreName,
+    id,
+  ]);
+  return c.json({ ok: true, restored: ids.length, name: restoreName });
+});
+
+app.delete('/trash/:id', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const id = parseInt(c.req.param('id'), 10);
+  const file = await getUserFile(c.env.DB, user.id, id, true);
+  if (!file || !file.deleted_at) return c.json({ error: '回收站中找不到该项目' }, 404);
+
+  const all = file.kind === 'folder' ? await collectDescendants(c.env.DB, user.id, id) : [file];
+  const ids = all.map((x) => x.id);
+  const r2Keys: string[] = all.filter((f) => f.kind === 'file' && f.r2_key).map((f) => f.r2_key!);
+
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const ph = chunk.map(() => '?').join(',');
+    const vers = await query<{ r2_key: string }>(
+      c.env.DB,
+      `SELECT r2_key FROM file_versions WHERE file_id IN (${ph})`,
+      chunk
+    );
+    vers.forEach((v) => { if (v.r2_key) r2Keys.push(v.r2_key); });
+    await run(c.env.DB, `DELETE FROM file_versions WHERE file_id IN (${ph})`, chunk);
+    await run(c.env.DB, `DELETE FROM shares WHERE file_id IN (${ph})`, chunk);
+    await run(c.env.DB, `DELETE FROM files WHERE id IN (${ph})`, chunk);
+  }
+  for (let i = 0; i < r2Keys.length; i += 100) {
+    await c.env.BUCKET.delete(r2Keys.slice(i, i + 100));
+  }
+  return c.json({ ok: true, purged: ids.length });
+});
+
+// ---- 历史文件 / 历史版本 ----
+app.get('/versions', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const rows = await query<VersionRow & { current_name: string | null }>(
+    c.env.DB,
+    `SELECT fv.*, f.name AS current_name
+     FROM file_versions fv
+     LEFT JOIN files f ON f.id = fv.file_id AND f.deleted_at IS NULL
+     WHERE fv.user_id = ?
+     ORDER BY fv.created_at DESC, fv.id DESC LIMIT 200`,
+    [user.id]
+  );
+  return c.json({ versions: rows });
+});
+
+app.get('/versions/:vid/download', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const vid = parseInt(c.req.param('vid'), 10);
+  const ver = await first<VersionRow>(
+    c.env.DB,
+    'SELECT * FROM file_versions WHERE id = ? AND user_id = ?',
+    [vid, user.id]
+  );
+  if (!ver || !ver.r2_key) return c.json({ error: '历史版本不存在' }, 404);
+  const obj = await c.env.BUCKET.get(ver.r2_key);
+  if (!obj) return c.json({ error: '文件对象丢失' }, 410);
+  const filenameStar = encodeURIComponent(ver.name).replace(/['()]/g, '');
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set('content-disposition', `attachment; filename*=UTF-8''${filenameStar}`);
+  headers.set('content-length', String(obj.size));
+  headers.set('cache-control', 'no-store');
+  return new Response(obj.body, { status: 200, headers });
+});
+
+app.post('/versions/:vid/restore', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const vid = parseInt(c.req.param('vid'), 10);
+  const ver = await first<VersionRow>(
+    c.env.DB,
+    'SELECT * FROM file_versions WHERE id = ? AND user_id = ?',
+    [vid, user.id]
+  );
+  if (!ver) return c.json({ error: '历史版本不存在' }, 404);
+  const cur = await getUserFile(c.env.DB, user.id, ver.file_id, false);
+  if (!cur || cur.kind !== 'file' || !cur.r2_key)
+    return c.json({ error: '原文件已删除，无法恢复此版本' }, 404);
+
+  const vRow = await first<{ m: number }>(
+    c.env.DB,
+    'SELECT COALESCE(MAX(version_no), 0) AS m FROM file_versions WHERE file_id = ?',
+    [cur.id]
+  );
+  const nextVer = (vRow?.m ?? 0) + 1;
+  await run(
+    c.env.DB,
+    'INSERT INTO file_versions (file_id, user_id, version_no, name, size, mime, r2_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    [cur.id, user.id, nextVer, cur.name, cur.size, cur.mime, cur.r2_key, cur.updated_at || cur.created_at]
+  );
+  await run(
+    c.env.DB,
+    "UPDATE files SET size = ?, mime = ?, r2_key = ?, updated_at = datetime('now') WHERE id = ?",
+    [ver.size, ver.mime, ver.r2_key, cur.id]
+  );
+  await run(c.env.DB, 'DELETE FROM file_versions WHERE id = ?', [ver.id]);
+  return c.json({ ok: true });
+});
+
+app.delete('/versions/:vid', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const vid = parseInt(c.req.param('vid'), 10);
+  const ver = await first<VersionRow>(
+    c.env.DB,
+    'SELECT * FROM file_versions WHERE id = ? AND user_id = ?',
+    [vid, user.id]
+  );
+  if (!ver) return c.json({ error: '历史版本不存在' }, 404);
+  if (ver.r2_key) await c.env.BUCKET.delete(ver.r2_key);
+  await run(c.env.DB, 'DELETE FROM file_versions WHERE id = ?', [vid]);
+  return c.json({ ok: true });
+});
+
+// ---- 分享列表与链接管理（静态路由在 /:id 前） ----
+app.get('/shares/list', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const rows = await query<ShareRow & { file_name: string; file_kind: string; file_size: number }>(
+    c.env.DB,
+    `SELECT s.*, f.name AS file_name, f.kind AS file_kind, f.size AS file_size
+     FROM shares s JOIN files f ON f.id = s.file_id
+     WHERE s.user_id = ? AND s.status = 'active' AND f.deleted_at IS NULL
+     ORDER BY s.id DESC LIMIT 200`,
+    [user.id]
+  );
+  return c.json({ shares: rows });
+});
+
+app.put('/shares/:sid', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const sid = parseInt(c.req.param('sid'), 10);
+  const existing = await first<ShareRow>(
+    c.env.DB,
+    "SELECT * FROM shares WHERE id = ? AND user_id = ? AND status = 'active'",
+    [sid, user.id]
+  );
+  if (!existing) return c.json({ error: '分享记录不存在' }, 404);
+
+  const body = await c.req.json().catch(() => ({}));
+  const passcodeRaw = body.passcode === undefined ? existing.passcode : String(body.passcode || '').trim();
+  const passcode = passcodeRaw ? passcodeRaw.slice(0, 16) : null;
+  const shareEnabled = body.share_enabled === undefined ? (existing.share_enabled ?? 1) : (body.share_enabled ? 1 : 0);
+  const directEnabled = body.direct_enabled === undefined ? (existing.direct_enabled ?? 1) : (body.direct_enabled ? 1 : 0);
+
+  const normDate = (v: any, fallback: string | null): string | null => {
+    if (v === undefined) return fallback;
+    const s = String(v || '').trim();
+    if (!s) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s} 23:59:59`;
+    return s.slice(0, 19);
+  };
+  const expiresAt = normDate(body.expires_at, existing.expires_at);
+  const directExpiresAt = normDate(body.direct_expires_at, existing.direct_expires_at ?? null);
+
+  await run(
+    c.env.DB,
+    'UPDATE shares SET passcode = ?, share_enabled = ?, direct_enabled = ?, expires_at = ?, direct_expires_at = ? WHERE id = ? AND user_id = ?',
+    [passcode, shareEnabled, directEnabled, expiresAt, directExpiresAt, sid, user.id]
+  );
+  const updated = await first<ShareRow>(c.env.DB, 'SELECT * FROM shares WHERE id = ?', [sid]);
+  return c.json({ ok: true, share: updated });
+});
+
+app.delete('/shares/:sid', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const sid = parseInt(c.req.param('sid'), 10);
+  await run(c.env.DB, "UPDATE shares SET status = 'revoked' WHERE id = ? AND user_id = ?", [sid, user.id]);
+  return c.json({ ok: true });
+});
+
+// ---- 单文件版本列表 ----
+app.get('/:id/versions', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const id = parseInt(c.req.param('id'), 10);
+  const file = await getUserFile(c.env.DB, user.id, id);
+  if (!file) return c.json({ error: '文件不存在' }, 404);
+  const rows = await query<VersionRow>(
+    c.env.DB,
+    'SELECT * FROM file_versions WHERE file_id = ? AND user_id = ? ORDER BY version_no DESC',
+    [id, user.id]
+  );
+  return c.json({ file: serializeFile(file), versions: rows });
+});
+
+// ---- 下载（支持 Range 与下载计数） ----
 app.get('/:id/download', async (c) => {
   const user = await loadUser(c);
   if (user instanceof Response) return user;
@@ -391,6 +809,9 @@ app.get('/:id/download', async (c) => {
           headers: { 'content-range': `bytes */${total}` },
         });
       }
+      if (s === 0) {
+        await run(c.env.DB, 'UPDATE files SET downloads = COALESCE(downloads, 0) + 1 WHERE id = ?', [id]).catch(() => {});
+      }
       const length = e - s + 1;
       const obj = await c.env.BUCKET.get(file.r2_key, { range: { offset: s, length } });
       if (!obj) return c.json({ error: '文件对象丢失' }, 410);
@@ -405,6 +826,7 @@ app.get('/:id/download', async (c) => {
     }
   }
 
+  await run(c.env.DB, 'UPDATE files SET downloads = COALESCE(downloads, 0) + 1 WHERE id = ?', [id]).catch(() => {});
   const obj = await c.env.BUCKET.get(file.r2_key);
   if (!obj) return c.json({ error: '文件对象丢失' }, 410);
   const headers = new Headers();
@@ -452,7 +874,6 @@ app.post('/:id/move', async (c) => {
     if (!Number.isInteger(targetParent)) return c.json({ error: '目标目录无效' }, 400);
     const target = await getUserFile(c.env.DB, user.id, targetParent);
     if (!target || target.kind !== 'folder') return c.json({ error: '目标目录不存在' }, 404);
-    // 防止移入自己的子孙目录
     if (file.kind === 'folder') {
       const descendants = await collectDescendants(c.env.DB, user.id, id);
       if (descendants.some((d) => d.id === targetParent))
@@ -470,7 +891,7 @@ app.post('/:id/move', async (c) => {
   return c.json({ ok: true, changed: true });
 });
 
-// ---- 删除（文件夹递归） ----
+// ---- 软删除（移入回收站，可在回收站还原或彻底删除） ----
 app.delete('/:id', async (c) => {
   const user = await loadUser(c);
   if (user instanceof Response) return user;
@@ -479,24 +900,43 @@ app.delete('/:id', async (c) => {
   if (!file) return c.json({ error: '文件不存在' }, 404);
 
   const all = file.kind === 'folder' ? await collectDescendants(c.env.DB, user.id, id) : [file];
-  const keys = all.filter((f) => f.kind === 'file' && f.r2_key).map((f) => f.r2_key!) as string[];
   const ids = all.map((f) => f.id);
 
-  // 删除 R2 对象（分批，每批 <= 100）
-  for (let i = 0; i < keys.length; i += 100) {
-    await c.env.BUCKET.delete(keys.slice(i, i + 100));
-  }
-  // 删除 D1 行（先显式撤销分享，不依赖外键级联）
   for (let i = 0; i < ids.length; i += 50) {
     const chunk = ids.slice(i, i + 50);
     const ph = chunk.map(() => '?').join(',');
-    await run(c.env.DB, `DELETE FROM shares WHERE file_id IN (${ph})`, chunk);
-    await run(c.env.DB, `DELETE FROM files WHERE id IN (${ph})`, chunk);
+    await run(c.env.DB, `UPDATE shares SET status = 'revoked' WHERE file_id IN (${ph})`, chunk);
+    await run(c.env.DB, `UPDATE files SET deleted_at = datetime('now') WHERE id IN (${ph})`, chunk);
   }
-  return c.json({ ok: true, deleted: ids.length });
+  return c.json({ ok: true, deleted: ids.length, trashed: true });
 });
 
-// ---- 创建 / 查询分享 ----
+// ---- 获取或按需创建分享（供「链接管理」使用） ----
+app.get('/:id/share', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const id = parseInt(c.req.param('id'), 10);
+  const file = await getUserFile(c.env.DB, user.id, id);
+  if (!file) return c.json({ error: '文件不存在' }, 404);
+
+  let share = await first<ShareRow>(
+    c.env.DB,
+    "SELECT * FROM shares WHERE file_id = ? AND user_id = ? AND status = 'active' LIMIT 1",
+    [id, user.id]
+  );
+  if (!share && c.req.query('ensure') === '1') {
+    const token = genShareToken();
+    const res = await run(
+      c.env.DB,
+      'INSERT INTO shares (token, user_id, file_id, passcode, expires_at, direct_expires_at, share_enabled, direct_enabled) VALUES (?, ?, ?, NULL, NULL, NULL, 1, 1)',
+      [token, user.id, id]
+    );
+    share = await first<ShareRow>(c.env.DB, 'SELECT * FROM shares WHERE id = ?', [Number(res.meta.last_row_id)]);
+  }
+  return c.json({ ok: true, share: share || null });
+});
+
+// ---- 创建 / 更新分享（支持分享链接与直连链接独立控制） ----
 app.post('/:id/share', async (c) => {
   const user = await loadUser(c);
   if (user instanceof Response) return user;
@@ -504,21 +944,16 @@ app.post('/:id/share', async (c) => {
   const file = await getUserFile(c.env.DB, user.id, id);
   if (!file) return c.json({ error: '文件不存在' }, 404);
 
-  // 已有有效分享则直接返回
-  const existing = await first<ShareRow>(
-    c.env.DB,
-    "SELECT * FROM shares WHERE file_id = ? AND user_id = ? AND status = 'active' LIMIT 1",
-    [id, user.id]
-  );
-  if (existing) return c.json({ ok: true, share: existing, reused: true });
-
   const body = await c.req.json().catch(() => ({}));
+  const mode = body.mode === 'direct' ? 'direct' : 'share';
+
   let passcode: string | null = null;
-  if (body.with_passcode) {
-    passcode = typeof body.passcode === 'string' && /^\d{4}$/.test(body.passcode)
-      ? body.passcode
-      : genPasscode();
+  if (typeof body.passcode === 'string' && body.passcode.trim()) {
+    passcode = body.passcode.trim().slice(0, 16);
+  } else if (body.with_passcode) {
+    passcode = genPasscode();
   }
+
   let expiresAt: string | null = null;
   const days = parseInt(body.expires_days, 10);
   if (Number.isInteger(days) && days > 0 && days <= 3650) {
@@ -530,38 +965,39 @@ app.post('/:id/share', async (c) => {
     maxDownloads = Math.min(body.max_downloads, 1_000_000);
   }
 
+  const existing = await first<ShareRow>(
+    c.env.DB,
+    "SELECT * FROM shares WHERE file_id = ? AND user_id = ? AND status = 'active' LIMIT 1",
+    [id, user.id]
+  );
+  if (existing) {
+    if (mode === 'direct') {
+      await run(
+        c.env.DB,
+        'UPDATE shares SET direct_enabled = 1, direct_expires_at = ? WHERE id = ?',
+        [expiresAt, existing.id]
+      );
+    } else {
+      await run(
+        c.env.DB,
+        'UPDATE shares SET share_enabled = 1, passcode = ?, expires_at = ? WHERE id = ?',
+        [passcode, expiresAt, existing.id]
+      );
+    }
+    const updated = await first<ShareRow>(c.env.DB, 'SELECT * FROM shares WHERE id = ?', [existing.id]);
+    return c.json({ ok: true, share: updated, reused: true });
+  }
+
   const token = genShareToken();
   const result = await run(
     c.env.DB,
-    'INSERT INTO shares (token, user_id, file_id, passcode, expires_at, max_downloads) VALUES (?, ?, ?, ?, ?, ?)',
-    [token, user.id, id, passcode, expiresAt, maxDownloads]
+    'INSERT INTO shares (token, user_id, file_id, passcode, expires_at, direct_expires_at, max_downloads, share_enabled, direct_enabled) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)',
+    [token, user.id, id, passcode, mode === 'share' ? expiresAt : null, mode === 'direct' ? expiresAt : null, maxDownloads]
   );
   const share = await first<ShareRow>(c.env.DB, 'SELECT * FROM shares WHERE id = ?', [
     Number(result.meta.last_row_id),
   ]);
   return c.json({ ok: true, share, reused: false });
-});
-
-app.get('/shares/list', async (c) => {
-  const user = await loadUser(c);
-  if (user instanceof Response) return user;
-  const rows = await query<ShareRow & { file_name: string; file_kind: string; file_size: number }>(
-    c.env.DB,
-    `SELECT s.*, f.name AS file_name, f.kind AS file_kind, f.size AS file_size
-     FROM shares s JOIN files f ON f.id = s.file_id
-     WHERE s.user_id = ? AND s.status = 'active'
-     ORDER BY s.id DESC LIMIT 200`,
-    [user.id]
-  );
-  return c.json({ shares: rows });
-});
-
-app.delete('/shares/:sid', async (c) => {
-  const user = await loadUser(c);
-  if (user instanceof Response) return user;
-  const sid = parseInt(c.req.param('sid'), 10);
-  await run(c.env.DB, "UPDATE shares SET status = 'revoked' WHERE id = ? AND user_id = ?", [sid, user.id]);
-  return c.json({ ok: true });
 });
 
 export default app;
