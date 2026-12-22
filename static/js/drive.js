@@ -658,7 +658,7 @@ async function shareItem(f) {
 
   // 已有分享 → 展示
   if (f.share_token) {
-    showShareInfo(f.share_token, m, true);
+    showShareInfo(f.share_token, m, true, null, f);
     return;
   }
   m.querySelector('#m-ok').onclick = async () => {
@@ -670,14 +670,19 @@ async function shareItem(f) {
     };
     try {
       const r = await api(`/drive/${f.id}/share`, { method: 'POST', body });
-      showShareInfo(r.share.token, m, false, r.share.passcode);
+      showShareInfo(r.share.token, m, false, r.share.passcode, f);
       await loadFolder(STATE.parentId);
     } catch (e) { toast(e.message, 'error'); }
   };
 }
 
-function showShareInfo(token, m, loadDetail, knownCode) {
-  const url = location.origin + '/s/' + token;
+function showShareInfo(token, m, loadDetail, knownCode, file) {
+  const shortUrl = location.origin + '/s/' + token;
+  const isFile = !file || file.kind !== 'folder';
+  const fileName = file && file.name ? encodeURIComponent(file.name) : '';
+  const directUrl = isFile && fileName
+    ? `${location.origin}/d/${token}/${fileName}`
+    : `${location.origin}/d/${token}`;
   m.querySelector('#share-form')?.style.setProperty('display', 'none');
   const okBtn = m.querySelector('#m-ok');
   if (okBtn) okBtn.style.display = 'none';
@@ -692,18 +697,24 @@ function showShareInfo(token, m, loadDetail, knownCode) {
       } catch { /* 有码时公开接口不带 code 会 403，忽略 */ }
     }
     box.innerHTML = `
-      <label>分享链接</label>
-      <div class="copy-box"><span style="flex:1">${esc(url)}</span>
+      <label>${isFile ? '直链下载（打开即直接下载）' : '文件夹分享链接'}</label>
+      <div class="copy-box"><span style="flex:1">${esc(shortUrl)}</span>
         <button class="btn btn-sm" id="cp-link">复制</button></div>
+      ${isFile ? `
+        <label>带文件名直链（适合 IDM / curl / 外部引用）</label>
+        <div class="copy-box"><span style="flex:1">${esc(knownCode ? directUrl + '?code=' + knownCode : directUrl)}</span>
+          <button class="btn btn-sm" id="cp-direct">复制</button></div>` : ''}
       <div id="code-area" class="mt8"></div>
       <div class="small muted mt8">${detail}</div>
       <div class="modal-foot">
         <button class="btn btn-danger" id="sh-revoke">取消分享</button>
-        <a class="btn btn-primary" href="/share.html?token=${token}" target="_blank">打开分享页</a>
+        <a class="btn" href="/share.html?token=${token}" target="_blank">打开分享页</a>
+        ${isFile ? `<a class="btn btn-primary" href="${esc(knownCode ? shortUrl + '?code=' + knownCode : shortUrl)}">立即下载</a>` : ''}
       </div>`;
-    box.querySelector('#cp-link').onclick = () => copyText(url);
+    box.querySelector('#cp-link').onclick = () => copyText(shortUrl);
+    const cpDirect = box.querySelector('#cp-direct');
+    if (cpDirect) cpDirect.onclick = () => copyText(knownCode ? directUrl + '?code=' + knownCode : directUrl);
     box.querySelector('#sh-revoke').onclick = async () => {
-      // 需要分享 id；从“我的分享”中查
       try {
         const r = await api('/drive/shares/list');
         const sh = r.shares.find((x) => x.token === token);
@@ -856,17 +867,22 @@ async function loadSharesPanel() {
       return;
     }
     box.innerHTML = `<div class="table-wrap"><table class="data">
-      <thead><tr><th>文件 / 文件夹</th><th>分享链接</th><th>提取码</th><th>有效期</th><th>下载次数</th><th>操作</th></tr></thead>
+      <thead><tr><th>文件 / 文件夹</th><th>直链地址</th><th>提取码</th><th>有效期</th><th>下载次数</th><th>操作</th></tr></thead>
       <tbody>${shares.map((s) => {
-        const url = location.origin + '/s/' + s.token;
+        const isFile = s.file_kind !== 'folder';
+        const shortUrl = location.origin + '/s/' + s.token;
+        const directUrl = isFile
+          ? `${location.origin}/d/${s.token}/${encodeURIComponent(s.file_name)}${s.passcode ? '?code=' + s.passcode : ''}`
+          : shortUrl;
         return `<tr>
           <td class="wrap"><strong>${esc(s.file_name)}</strong></td>
-          <td><a href="${esc(url)}" target="_blank">${esc(url)}</a></td>
+          <td><a href="${esc(shortUrl)}" target="_blank">${esc(shortUrl)}</a></td>
           <td>${s.passcode ? `<code>${esc(s.passcode)}</code>` : '<span class="muted">无</span>'}</td>
           <td>${s.expires_at ? fmtDate(s.expires_at) : '永久有效'}</td>
           <td>${s.downloads}${s.max_downloads != null ? ' / ' + s.max_downloads : ' 次'}</td>
           <td>
-            <button type="button" class="btn-link" data-copy="${esc(url)}">复制链接</button>
+            <button type="button" class="btn-link" data-copy="${esc(shortUrl)}">复制短直链</button>
+            ${isFile ? `<button type="button" class="btn-link" data-copy="${esc(directUrl)}">带文件名直链</button>` : ''}
             ${s.passcode ? `<button type="button" class="btn-link" data-copy="${esc(s.passcode)}">复制提取码</button>` : ''}
             <button type="button" class="btn-link danger" data-revoke="${s.id}">撤销</button>
           </td>
@@ -910,7 +926,7 @@ async function loadOverviewPanel() {
           <div class="sub">上限 ${fmtBytes(q.quota_mb * 1024 * 1024)}（已用 ${pct.toFixed(1)}%）</div>
         </div>
         <div class="stat-card">
-          <div class="label">单文件上传上限</div>
+          <div class="label">单文件上限</div>
           <div class="value">${fmtBytes(q.max_file_mb * 1024 * 1024)}</div>
           <div class="sub">&gt; 50 MB 自动 R2 分片直传</div>
         </div>
