@@ -64,7 +64,10 @@ function bindToolbar() {
   );
   updateViewToggle();
   let searchTimer;
-  document.getElementById('search').addEventListener('input', (e) => {
+  const searchInput = document.getElementById('search');
+  searchInput.addEventListener('input', (e) => {
+    // 防止浏览器密码管理器自动填充账号触发误搜索
+    if (e.target.readOnly) { e.target.value = ''; return; }
     clearTimeout(searchTimer);
     const q = e.target.value.trim();
     searchTimer = setTimeout(() => (q ? doSearch(q) : loadFolder(STATE.parentId)), 280);
@@ -625,7 +628,7 @@ async function shareItem(f) {
       <label class="switch-row" style="margin-top:4px">
         <input type="checkbox" id="sh-code" style="width:auto" /> 设置提取码
       </label>
-      <input type="password" id="sh-passcode" maxlength="4" inputmode="numeric" autocomplete="off" placeholder="留空则随机生成 4 位数字" style="display:none" />
+      <input type="text" id="sh-passcode" maxlength="4" inputmode="numeric" autocomplete="off" placeholder="留空则随机生成 4 位数字" style="display:none" />
       <label>有效期</label>
       <select id="sh-expire">
         <option value="">永久有效</option>
@@ -684,36 +687,53 @@ function showShareInfo(token, m, loadDetail, knownCode, file) {
     ? `${location.origin}/d/${token}/${fileName}`
     : `${location.origin}/d/${token}`;
   m.querySelector('#share-form')?.style.setProperty('display', 'none');
-  const okBtn = m.querySelector('#m-ok');
-  if (okBtn) okBtn.style.display = 'none';
+  // 隐藏外层弹窗底部按钮，避免出现重复的“取消”按钮
+  const outerFoot = m.querySelector(':scope > .modal-foot');
+  if (outerFoot) outerFoot.style.display = 'none';
   const box = m.querySelector('#share-existing');
   box.innerHTML = `<div id="share-detail" class="small muted">加载中…</div>`;
   (async () => {
     let detail = '';
-    if (loadDetail) {
+    let codeVal = knownCode || '';
+    let downloads = null;
+    try {
+      const r = await api('/drive/shares/list');
+      const sh = (r.shares || []).find((x) => x.token === token);
+      if (sh) {
+        if (!codeVal && sh.passcode) codeVal = sh.passcode;
+        downloads = sh.downloads;
+      }
+    } catch {}
+    if (downloads != null) {
+      detail = `提取码：${codeVal ? '<strong>' + esc(codeVal) + '</strong>' : '无'} · 下载 ${downloads} 次`;
+    } else if (loadDetail) {
       try {
         const r = await api(`/public/share/${token}`);
         detail = `提取码：${r.need_passcode ? '<strong>见下方</strong>' : '无'} · 下载 ${r.share.downloads} 次`;
-      } catch { /* 有码时公开接口不带 code 会 403，忽略 */ }
+      } catch {}
     }
+    const finalShort = codeVal && isFile ? shortUrl + '?code=' + codeVal : shortUrl;
+    const finalDirect = codeVal && isFile ? directUrl + '?code=' + codeVal : directUrl;
     box.innerHTML = `
-      <label>${isFile ? '直链下载（打开即直接下载）' : '文件夹分享链接'}</label>
-      <div class="copy-box"><span style="flex:1">${esc(shortUrl)}</span>
+      <label>${isFile ? '直链下载（复制到新标签页/下载器直接下载）' : '文件夹分享链接'}</label>
+      <div class="copy-box"><span style="flex:1">${esc(finalShort)}</span>
         <button class="btn btn-sm" id="cp-link">复制</button></div>
       ${isFile ? `
-        <label>带文件名直链（适合 IDM / curl / 外部引用）</label>
-        <div class="copy-box"><span style="flex:1">${esc(knownCode ? directUrl + '?code=' + knownCode : directUrl)}</span>
+        <label>带文件名直链（推荐：IDM / curl / 外部引用）</label>
+        <div class="copy-box"><span style="flex:1">${esc(finalDirect)}</span>
           <button class="btn btn-sm" id="cp-direct">复制</button></div>` : ''}
       <div id="code-area" class="mt8"></div>
       <div class="small muted mt8">${detail}</div>
       <div class="modal-foot">
         <button class="btn btn-danger" id="sh-revoke">取消分享</button>
-        <a class="btn" href="/share.html?token=${token}" target="_blank">打开分享页</a>
-        ${isFile ? `<a class="btn btn-primary" href="${esc(knownCode ? shortUrl + '?code=' + knownCode : shortUrl)}">立即下载</a>` : ''}
+        <a class="btn" href="/share.html?token=${token}" target="_blank">分享预览页</a>
+        ${isFile ? `<a class="btn btn-primary" href="${esc(finalDirect)}">立即下载</a>` : ''}
+        <button class="btn" id="sh-close">关闭</button>
       </div>`;
-    box.querySelector('#cp-link').onclick = () => copyText(shortUrl);
+    box.querySelector('#cp-link').onclick = () => copyText(finalShort);
     const cpDirect = box.querySelector('#cp-direct');
-    if (cpDirect) cpDirect.onclick = () => copyText(knownCode ? directUrl + '?code=' + knownCode : directUrl);
+    if (cpDirect) cpDirect.onclick = () => copyText(finalDirect);
+    box.querySelector('#sh-close').onclick = closeModal;
     box.querySelector('#sh-revoke').onclick = async () => {
       try {
         const r = await api('/drive/shares/list');
@@ -723,11 +743,11 @@ function showShareInfo(token, m, loadDetail, knownCode, file) {
       } catch (e) { toast(e.message, 'error'); }
     };
     const codeArea = box.querySelector('#code-area');
-    if (knownCode) {
+    if (codeVal) {
       codeArea.innerHTML = `<label>提取码</label>
-        <div class="copy-box"><span style="flex:1">${esc(knownCode)}</span>
+        <div class="copy-box"><span style="flex:1">${esc(codeVal)}</span>
         <button class="btn btn-sm" id="cp-code">复制</button></div>`;
-      codeArea.querySelector('#cp-code').onclick = () => copyText(knownCode);
+      codeArea.querySelector('#cp-code').onclick = () => copyText(codeVal);
     }
   })();
 }
