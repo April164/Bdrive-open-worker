@@ -1,0 +1,32 @@
+{
+  "name": "bdrive",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-10",
+  "assets": {
+    "directory": "./static",
+    "binding": "ASSETS",
+    "not_found_handling": "none"
+  },
+  "vars": {
+    "BASE_URL": "https://pan.mff.us.kg"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bdrive-db",
+      "database_id": "eaf6fa15-0f70-4e30-b6a6-23db03ac0a96"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "bdrive-files"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    "crons": ["17 2 * * *"]
+  }
+}
