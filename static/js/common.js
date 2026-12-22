@@ -245,9 +245,18 @@ async function renderNav(active) {
   return me;
 }
 
-/* ---------- 分片/直传上传（带进度，XHR） ---------- */
+/* ---------- 分片/直传上传（带进度、速度与取消，XHR） ---------- */
 function uploadFile({ file, parentId, onProgress, signal }) {
   return new Promise((resolve, reject) => {
+    const makeAbortError = () => {
+      const err = new Error('已取消上传');
+      err.aborted = true;
+      return err;
+    };
+    if (signal && signal.aborted) {
+      reject(makeAbortError());
+      return;
+    }
     const qs = new URLSearchParams({
       name: file.name,
       size: String(file.size),
@@ -257,15 +266,29 @@ function uploadFile({ file, parentId, onProgress, signal }) {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', `${API}/drive/upload?${qs.toString()}`);
     xhr.withCredentials = true;
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total); };
+    const onAbort = () => xhr.abort();
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
+    };
     xhr.onload = () => {
+      cleanup();
       let data = {};
       try { data = JSON.parse(xhr.responseText); } catch {}
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
       else reject(new Error(data.error || `上传失败 (${xhr.status})`));
     };
-    xhr.onerror = () => reject(new Error('网络错误，上传中断'));
-    if (signal) signal.addEventListener('abort', () => xhr.abort());
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error('网络错误，上传中断'));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(makeAbortError());
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
     xhr.send(file);
   });
 }

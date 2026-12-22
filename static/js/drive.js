@@ -309,6 +309,21 @@ function doDownload(f) {
   authenticatedDownload(`${API}/drive/${f.id}/download`, f.name);
 }
 
+function fmtEta(sec) {
+  sec = Math.max(1, Math.round(sec));
+  if (sec < 60) return `${sec}秒`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  if (m < 60) return s ? `${m}分${s}秒` : `${m}分`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm ? `${h}小时${rm}分` : `${h}小时`;
+}
+
+function cleanupUploadBox(box) {
+  if (box && !box.children.length) box.remove();
+}
+
 async function onPickFiles(e) {
   const list = Array.from(e.target.files || []);
   e.target.value = '';
@@ -327,38 +342,142 @@ async function onPickFiles(e) {
     box.className = 'card progress-box';
     document.querySelector('.container').insertBefore(box, document.getElementById('list-card'));
   }
-  for (const file of list) await uploadOne(file, box);
-  await loadFolder(STATE.parentId);
-  setTimeout(() => { if (box && !box.children.length) box.remove(); }, 1500);
+  const tasks = list.map((file) => createUploadTask(file, box));
+  let uploadedCount = 0;
+  for (const task of tasks) {
+    if (task.cancelled) continue;
+    const ok = await runUploadTask(task, box);
+    if (ok) uploadedCount += 1;
+  }
+  if (uploadedCount > 0) await loadFolder(STATE.parentId);
+  setTimeout(() => cleanupUploadBox(box), 2000);
 }
 
-async function uploadOne(file, box) {
+function createUploadTask(file, box) {
+  const controller = new AbortController();
   const item = document.createElement('div');
   item.className = 'progress-item';
-  item.innerHTML = `<div class="pi-head"><span class="name">${esc(file.name)}</span>
-    <span class="pct">0%</span></div>
+  item.innerHTML = `<div class="pi-head">
+      <span class="name" title="${esc(file.name)}">${esc(file.name)}</span>
+      <div class="pi-right">
+        <span class="pi-meta">等待上传 · ${fmtBytes(file.size)}</span>
+        <span class="pct">0%</span>
+        <button type="button" class="btn btn-sm btn-danger pi-cancel">取消</button>
+      </div>
+    </div>
     <div class="progress-track"><i style="width:0%"></i></div>`;
   box.appendChild(item);
-  const pctEl = item.querySelector('.pct');
-  const bar = item.querySelector('i');
+
+  const task = {
+    file,
+    controller,
+    cancelled: false,
+    started: false,
+    item,
+    metaEl: item.querySelector('.pi-meta'),
+    pctEl: item.querySelector('.pct'),
+    bar: item.querySelector('.progress-track > i'),
+    cancelBtn: item.querySelector('.pi-cancel'),
+  };
+
+  task.cancelBtn.addEventListener('click', () => {
+    if (task.cancelled) return;
+    task.cancelled = true;
+    task.cancelBtn.disabled = true;
+    task.cancelBtn.remove();
+    if (task.started) {
+      task.metaEl.textContent = '正在取消…';
+      controller.abort();
+    } else {
+      task.metaEl.textContent = '';
+      task.pctEl.textContent = '已取消';
+      task.pctEl.style.color = 'var(--text-3)';
+      task.bar.style.background = 'var(--text-3)';
+      toast(`已取消上传「${file.name}」`);
+      setTimeout(() => { task.item.remove(); cleanupUploadBox(box); }, 1500);
+    }
+  });
+
+  return task;
+}
+
+async function runUploadTask(task, box) {
+  const { file, controller, metaEl, pctEl, bar, cancelBtn } = task;
+  task.started = true;
+  metaEl.textContent = `0 B / ${fmtBytes(file.size)} · 计算速度中…`;
+
+  const startTime = performance.now();
+  let lastTime = startTime;
+  let lastLoaded = 0;
+  let smoothSpeed = 0;
+
   try {
     await uploadFile({
       file,
       parentId: STATE.parentId,
+      signal: controller.signal,
       onProgress: (loaded, total) => {
-        const p = Math.round((loaded / total) * 100);
+        if (task.cancelled) return;
+        const now = performance.now();
+        const dt = (now - lastTime) / 1000;
+        if (dt >= 0.25 || loaded >= total) {
+          const delta = Math.max(0, loaded - lastLoaded);
+          if (dt > 0 && delta > 0) {
+            const inst = delta / dt;
+            smoothSpeed = smoothSpeed > 0 ? smoothSpeed * 0.65 + inst * 0.35 : inst;
+          } else if (smoothSpeed <= 0) {
+            const elapsed = (now - startTime) / 1000;
+            if (elapsed > 0.1 && loaded > 0) smoothSpeed = loaded / elapsed;
+          }
+          lastTime = now;
+          lastLoaded = loaded;
+        }
+        const p = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
         pctEl.textContent = p + '%';
         bar.style.width = p + '%';
+        if (loaded >= total) {
+          metaEl.textContent = `${fmtBytes(total)} · 服务器处理中…`;
+        } else if (smoothSpeed > 0) {
+          const eta = fmtEta((total - loaded) / smoothSpeed);
+          metaEl.textContent = `${fmtBytes(loaded)} / ${fmtBytes(total)} · ${fmtBytes(smoothSpeed)}/s · 剩余 ${eta}`;
+        } else {
+          metaEl.textContent = `${fmtBytes(loaded)} / ${fmtBytes(total)}`;
+        }
       },
     });
+    cancelBtn.remove();
+    const totalSec = Math.max(0.05, (performance.now() - startTime) / 1000);
+    const avgSpeed = file.size / totalSec;
+    metaEl.textContent = `${fmtBytes(file.size)} · 平均 ${fmtBytes(avgSpeed)}/s`;
     pctEl.textContent = '完成 ✓';
+    pctEl.style.color = 'var(--success)';
     bar.style.width = '100%';
     bar.style.background = 'var(--success)';
-    setTimeout(() => item.remove(), 2500);
+    setTimeout(() => { task.item.remove(); cleanupUploadBox(box); }, 2500);
+    return true;
   } catch (e) {
-    pctEl.textContent = '失败：' + e.message;
-    pctEl.style.color = 'var(--danger)';
-    toast(`「${file.name}」${e.message}`, 'error');
+    cancelBtn.remove();
+    if (e && e.aborted) {
+      metaEl.textContent = '';
+      pctEl.textContent = '已取消';
+      pctEl.style.color = 'var(--text-3)';
+      bar.style.background = 'var(--text-3)';
+      toast(`已取消上传「${file.name}」`);
+      setTimeout(() => { task.item.remove(); cleanupUploadBox(box); }, 1800);
+    } else {
+      metaEl.textContent = '';
+      pctEl.textContent = '失败：' + e.message;
+      pctEl.style.color = 'var(--danger)';
+      bar.style.background = 'var(--danger)';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'btn btn-sm pi-cancel';
+      closeBtn.textContent = '关闭';
+      closeBtn.addEventListener('click', () => { task.item.remove(); cleanupUploadBox(box); });
+      task.item.querySelector('.pi-right').appendChild(closeBtn);
+      toast(`「${file.name}」${e.message}`, 'error');
+    }
+    return false;
   }
 }
 
