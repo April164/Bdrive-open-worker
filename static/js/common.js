@@ -180,7 +180,7 @@ async function renderNav(active) {
   const nav = document.createElement('div');
   nav.className = 'nav';
   nav.innerHTML = `
-    <a class="nav-brand" href="/drive.html"><span class="logo">☁</span><span>BDrive</span></a>
+    <a class="nav-brand" href="/drive.html"><img class="logo" src="/icons/logo.svg" alt="Sixteen网盘" /><span>Sixteen网盘</span></a>
     <button class="nav-toggle" id="nav-toggle" type="button" aria-label="打开菜单" aria-expanded="false" aria-controls="nav-collapse">
       <span></span><span></span><span></span>
     </button>
@@ -245,26 +245,23 @@ async function renderNav(active) {
   return me;
 }
 
-/* ---------- 分片/直传上传（带进度、速度与取消，XHR） ---------- */
-function uploadFile({ file, parentId, onProgress, signal }) {
+/* ---------- 分片/直传上传（小文件直传，>50MB 自动 R2 分片突破 100MB 限制，带进度与取消） ---------- */
+const MULTIPART_THRESHOLD = 50 * 1024 * 1024; // 50 MB 以上走分片上传
+
+function makeAbortError() {
+  const err = new Error('已取消上传');
+  err.aborted = true;
+  return err;
+}
+
+function xhrPut(url, body, { onProgress, signal } = {}) {
   return new Promise((resolve, reject) => {
-    const makeAbortError = () => {
-      const err = new Error('已取消上传');
-      err.aborted = true;
-      return err;
-    };
     if (signal && signal.aborted) {
       reject(makeAbortError());
       return;
     }
-    const qs = new URLSearchParams({
-      name: file.name,
-      size: String(file.size),
-      mime: file.type || 'application/octet-stream',
-    });
-    if (parentId) qs.set('parent_id', parentId);
     const xhr = new XMLHttpRequest();
-    xhr.open('PUT', `${API}/drive/upload?${qs.toString()}`);
+    xhr.open('PUT', url);
     xhr.withCredentials = true;
     const onAbort = () => xhr.abort();
     const cleanup = () => {
@@ -289,8 +286,94 @@ function uploadFile({ file, parentId, onProgress, signal }) {
       reject(makeAbortError());
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    xhr.send(file);
+    xhr.send(body);
   });
+}
+
+async function uploadFile({ file, parentId, onProgress, signal }) {
+  if (signal && signal.aborted) throw makeAbortError();
+  const mime = file.type || 'application/octet-stream';
+
+  // 小文件（<= 50MB）直接单次 PUT
+  if (file.size <= MULTIPART_THRESHOLD) {
+    const qs = new URLSearchParams({ name: file.name, size: String(file.size), mime });
+    if (parentId) qs.set('parent_id', parentId);
+    return xhrPut(`${API}/drive/upload?${qs.toString()}`, file, { onProgress, signal });
+  }
+
+  // 大文件（> 50MB）走 R2 Multipart 分片上传（每片 20MB，支持多 GB 文件不触发 413）
+  const initRes = await api('/drive/upload/multipart/init', {
+    method: 'POST',
+    body: { parent_id: parentId ?? null, name: file.name, size: file.size, mime },
+  });
+  const uploadId = initRes.upload_id;
+  const key = initRes.key;
+  const chunkSize = Number(initRes.chunk_size) || (20 * 1024 * 1024);
+  const totalParts = Math.ceil(file.size / chunkSize);
+  const parts = [];
+
+  const abortRemote = () => {
+    api('/drive/upload/multipart/abort', {
+      method: 'POST',
+      body: { upload_id: uploadId, key },
+    }).catch(() => {});
+  };
+
+  try {
+    for (let partNumber = 1; partNumber <= totalParts; partNumber += 1) {
+      if (signal && signal.aborted) throw makeAbortError();
+      const start = (partNumber - 1) * chunkSize;
+      const end = Math.min(file.size, start + chunkSize);
+      const blob = file.slice(start, end);
+      const qs = new URLSearchParams({
+        upload_id: uploadId,
+        key,
+        part_number: String(partNumber),
+      });
+      const url = `${API}/drive/upload/multipart/part?${qs.toString()}`;
+
+      let partRes = null;
+      let lastErr = null;
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          partRes = await xhrPut(url, blob, {
+            signal,
+            onProgress: (loaded) => {
+              if (onProgress) onProgress(Math.min(file.size, start + loaded), file.size);
+            },
+          });
+          lastErr = null;
+          break;
+        } catch (err) {
+          if (err && err.aborted) throw err;
+          lastErr = err;
+          if (attempt < 3) await new Promise((r) => setTimeout(r, 800 * attempt));
+        }
+      }
+      if (lastErr) throw lastErr;
+      parts.push({ partNumber: partRes.partNumber, etag: partRes.etag });
+      if (onProgress) onProgress(end, file.size);
+    }
+
+    if (signal && signal.aborted) throw makeAbortError();
+    if (onProgress) onProgress(file.size, file.size);
+
+    return await api('/drive/upload/multipart/complete', {
+      method: 'POST',
+      body: {
+        upload_id: uploadId,
+        key,
+        parent_id: parentId ?? null,
+        name: file.name,
+        size: file.size,
+        mime,
+        parts,
+      },
+    });
+  } catch (err) {
+    abortRemote();
+    throw err;
+  }
 }
 
 // 带登录态下载（fetch → blob）
