@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { Env, first, json, query, run, randHex } from '../lib';
 import { requireAuth } from '../auth';
+import { inferPreviewMime } from './share';
 import {
   FileRow,
   UserRow,
@@ -299,6 +300,36 @@ app.post('/folder', async (c) => {
     [user.id, parentId, name, 'folder']
   );
   return c.json({ ok: true, id: Number(result.meta.last_row_id) });
+});
+
+// ---- 新建文本文档（在线创建后可直接编辑与分享） ----
+app.post('/text', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const body = await c.req.json().catch(() => ({}));
+  const rawName = sanitizeFileName(String(body.name || ''));
+  if (!rawName) return c.json({ error: '文档名称不能为空' }, 400);
+  const name = /\.[a-z0-9]+$/i.test(rawName) ? rawName : `${rawName}.txt`;
+  let parentId: number | null = body.parent_id ? parseInt(body.parent_id, 10) : null;
+  if (parentId != null) {
+    if (!Number.isInteger(parentId)) return c.json({ error: '目录参数无效' }, 400);
+    const parent = await getUserFile(c.env.DB, user.id, parentId);
+    if (!parent || parent.kind !== 'folder') return c.json({ error: '目标目录不存在' }, 404);
+  }
+  if (await nameExists(c.env.DB, user.id, parentId, name))
+    return c.json({ error: '同名文件/文件夹已存在' }, 409);
+
+  const content = String(body.content ?? '');
+  const bytes = new TextEncoder().encode(content);
+  const quota = await getQuotaInfo(c.env.DB, user);
+  if (quota.usedBytes + bytes.byteLength > quota.quotaMb * 1024 * 1024)
+    return c.json({ error: '存储空间不足' }, 507);
+
+  const mime = inferPreviewMime(name, 'text/plain; charset=utf-8');
+  const r2Key = `u${user.id}/${randHex(16)}/${name}`;
+  await c.env.BUCKET.put(r2Key, bytes, { httpMetadata: { contentType: mime } });
+  const created = await saveOrUpdateUploadedFile(c.env.DB, user.id, parentId, name, bytes.byteLength, mime, r2Key);
+  return c.json({ ok: true, file: created ? serializeFile(created) : null });
 });
 
 // ---- 上传文件（小文件直传 R2，同名文件自动保留历史版本） ----
@@ -775,6 +806,88 @@ app.get('/:id/versions', async (c) => {
     [id, user.id]
   );
   return c.json({ file: serializeFile(file), versions: rows });
+});
+
+// ---- 站内在线预览（图片 / PDF / 文本 inline） ----
+app.get('/:id/preview', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const id = parseInt(c.req.param('id'), 10);
+  const file = await getUserFile(c.env.DB, user.id, id);
+  if (!file || file.kind !== 'file' || !file.r2_key) return c.json({ error: '文件不存在' }, 404);
+
+  const obj = await c.env.BUCKET.get(file.r2_key);
+  if (!obj) return c.json({ error: '文件对象丢失' }, 410);
+  const mime = inferPreviewMime(file.name, file.mime);
+  const filenameStar = encodeURIComponent(file.name).replace(/['()]/g, '');
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set('content-type', mime);
+  headers.set('content-disposition', `inline; filename*=UTF-8''${filenameStar}`);
+  headers.set('content-length', String(obj.size));
+  headers.set('cache-control', 'no-store');
+  if (mime === 'image/svg+xml') headers.set('content-security-policy', 'sandbox');
+  return new Response(obj.body, { status: 200, headers });
+});
+
+// ---- 在线文档读取（UTF-8，限制 5 MB 以内） ----
+const MAX_EDIT_BYTES = 5 * 1024 * 1024;
+
+app.get('/:id/content', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const id = parseInt(c.req.param('id'), 10);
+  const file = await getUserFile(c.env.DB, user.id, id);
+  if (!file || file.kind !== 'file' || !file.r2_key) return c.json({ error: '文件不存在' }, 404);
+  if (file.size > MAX_EDIT_BYTES) return c.json({ error: '文件超过 5 MB，请下载后本地编辑' }, 413);
+
+  const obj = await c.env.BUCKET.get(file.r2_key);
+  if (!obj) return c.json({ error: '文件对象丢失' }, 410);
+  const content = await obj.text();
+  return c.json({ ok: true, file: serializeFile(file), content });
+});
+
+// ---- 在线文档保存（原文件 ID 与分享/直连链接保持不变，旧内容自动归档历史版本） ----
+app.put('/:id/content', async (c) => {
+  const user = await loadUser(c);
+  if (user instanceof Response) return user;
+  const id = parseInt(c.req.param('id'), 10);
+  const file = await getUserFile(c.env.DB, user.id, id);
+  if (!file || file.kind !== 'file' || !file.r2_key) return c.json({ error: '文件不存在' }, 404);
+
+  const body = await c.req.json().catch(() => ({}));
+  if (typeof body.content !== 'string') return c.json({ error: '缺少文档内容' }, 400);
+  const bytes = new TextEncoder().encode(body.content);
+  if (bytes.byteLength > MAX_EDIT_BYTES) return c.json({ error: '单次在线保存不能超过 5 MB' }, 413);
+
+  const quota = await getQuotaInfo(c.env.DB, user);
+  if (quota.usedBytes + bytes.byteLength > quota.quotaMb * 1024 * 1024)
+    return c.json({ error: '存储空间不足，请清理文件或回收站' }, 507);
+
+  const mime = inferPreviewMime(file.name, file.mime);
+  const newKey = `u${user.id}/${randHex(16)}/${file.name}`;
+  await c.env.BUCKET.put(newKey, bytes, { httpMetadata: { contentType: mime } });
+
+  // 归档旧版本，同时原地更新同一条 files 记录 → 分享链接 /s/:token 和直连链接 /d/:token/:filename 均保持不变
+  const vRow = await first<{ m: number }>(
+    c.env.DB,
+    'SELECT COALESCE(MAX(version_no), 0) AS m FROM file_versions WHERE file_id = ?',
+    [file.id]
+  );
+  const nextVer = (vRow?.m ?? 0) + 1;
+  await run(
+    c.env.DB,
+    'INSERT INTO file_versions (file_id, user_id, version_no, name, size, mime, r2_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    [file.id, user.id, nextVer, file.name, file.size, file.mime, file.r2_key, file.updated_at || file.created_at]
+  );
+  await run(
+    c.env.DB,
+    "UPDATE files SET size = ?, mime = ?, r2_key = ?, updated_at = datetime('now') WHERE id = ?",
+    [bytes.byteLength, mime, newKey, file.id]
+  );
+
+  const updated = await first<FileRow>(c.env.DB, 'SELECT * FROM files WHERE id = ?', [file.id]);
+  return c.json({ ok: true, file: updated ? serializeFile(updated) : null });
 });
 
 // ---- 下载（支持 Range 与下载计数） ----
