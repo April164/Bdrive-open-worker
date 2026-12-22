@@ -11,36 +11,124 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="Sixteen网盘" />
 <script src="/js/pwa.js" defer></script>
-<title>我的网盘 · Sixteen网盘</title>
+<title>Sixteen网盘</title>
 <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body>
-<div class="container">
-  <div id="quota-card" class="card" style="margin-bottom:18px"></div>
+<div class="app-shell">
+  <!-- 左侧前后台一体化侧边栏 -->
+  <aside class="app-side">
+    <nav class="side-nav" id="side-nav">
+      <button type="button" class="side-item active" data-tab="files"><span>📂</span><span>我的文件</span></button>
+      <button type="button" class="side-item" data-tab="shares"><span>🔗</span><span>分享管理</span></button>
+      <button type="button" class="side-item" data-tab="overview"><span>📊</span><span>存储概览</span></button>
+      <button type="button" class="side-item" data-tab="settings"><span>⚙️</span><span>账号与设置</span></button>
+    </nav>
+    <div id="quota-card" class="side-quota"></div>
+  </aside>
 
-  <div class="toolbar">
-    <button class="btn btn-primary" id="btn-upload">⬆ 上传文件</button>
-    <input type="file" id="file-input" multiple hidden />
-    <button class="btn" id="btn-folder">＋ 新建文件夹</button>
-    <button class="btn" id="btn-refresh">刷新</button>
-    <button class="btn" id="btn-shares">我的分享</button>
-    <div class="spacer"></div>
-    <div class="view-toggle" id="view-toggle" role="group" aria-label="文件查看方式">
-      <button type="button" class="vt-btn" data-view="list" title="列表视图">☰ 列表</button>
-      <button type="button" class="vt-btn" data-view="grid" title="图标视图">▦ 图标</button>
-    </div>
-    <input type="text" id="search" placeholder="搜索文件名…" style="width:200px" />
-  </div>
+  <!-- 右侧主工作区 -->
+  <main class="app-main">
+    <!-- 面板 1：我的文件 -->
+    <section class="app-panel" id="panel-files">
+      <div class="toolbar">
+        <button class="btn btn-primary" id="btn-upload">⬆ 上传文件</button>
+        <input type="file" id="file-input" multiple hidden />
+        <button class="btn" id="btn-folder">＋ 新建文件夹</button>
+        <button class="btn" id="btn-refresh">刷新</button>
+        <div class="spacer"></div>
+        <div class="view-toggle" id="view-toggle" role="group" aria-label="文件查看方式">
+          <button type="button" class="vt-btn" data-view="list" title="列表视图">☰ 列表</button>
+          <button type="button" class="vt-btn" data-view="grid" title="图标视图">▦ 图标</button>
+        </div>
+        <input type="text" id="search" placeholder="搜索文件名…" style="width:200px" />
+      </div>
 
-  <div class="card" id="list-card">
-    <div class="drive-head">
-      <button class="btn btn-sm" id="btn-up" title="返回上一级">← 上一级</button>
-      <div class="breadcrumb" id="breadcrumb"></div>
-    </div>
-    <div class="file-list" id="file-list"></div>
-    <div class="drive-pager" id="pager"></div>
-  </div>
+      <div id="upload-slot"></div>
+
+      <div class="card" id="list-card">
+        <div class="drive-head">
+          <button class="btn btn-sm" id="btn-up" title="返回上一级">← 上一级</button>
+          <div class="breadcrumb" id="breadcrumb"></div>
+        </div>
+        <div class="file-list" id="file-list"></div>
+        <div class="drive-pager" id="pager"></div>
+      </div>
+    </section>
+
+    <!-- 面板 2：分享管理 -->
+    <section class="app-panel" id="panel-shares" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>分享管理</h2>
+          <p class="small muted" style="margin:0">对外公开分享免登录直链下载，可随时复制或撤销</p>
+        </div>
+        <button class="btn btn-sm" id="btn-refresh-shares">刷新列表</button>
+      </div>
+      <div class="card" id="shares-box"><div class="empty">加载中…</div></div>
+    </section>
+
+    <!-- 面板 3：存储概览 -->
+    <section class="app-panel" id="panel-overview" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>存储概览</h2>
+          <p class="small muted" style="margin:0">实时统计当前 R2 存储空间与分享访问情况</p>
+        </div>
+        <button class="btn btn-sm" id="btn-refresh-overview">刷新统计</button>
+      </div>
+      <div id="overview-box"><div class="card"><div class="empty">加载中…</div></div></div>
+    </section>
+
+    <!-- 面板 4：账号与设置 -->
+    <section class="app-panel" id="panel-settings" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>账号安全与系统设置</h2>
+          <p class="small muted" style="margin:0">管理登录账号密码与网盘容量配置</p>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <div class="card">
+          <h3>🔐 管理员账号与密码</h3>
+          <p class="small muted" style="margin:0 0 10px">验证当前密码即可直接修改用户名与登录密码。</p>
+          <form id="account-form" autocomplete="off">
+            <label>当前密码（必填）</label>
+            <input type="password" id="acc-cur-pwd" placeholder="请输入当前密码" required />
+            <label>用户名</label>
+            <input type="text" id="acc-username" placeholder="2-64 位，不含空格" required />
+            <label>新密码（留空则保持原密码不变）</label>
+            <input type="password" id="acc-new-pwd" placeholder="至少 4 位" />
+            <label>确认新密码</label>
+            <input type="password" id="acc-new-pwd2" placeholder="再次输入新密码" />
+            <div class="mt16">
+              <button type="submit" class="btn btn-primary" id="btn-save-account">保存账号密码</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3>⚙️ 网盘基础配置</h3>
+          <p class="small muted" style="margin:0 0 10px">永久个人存储，空间与单文件上传默认拉满 10240 MB。</p>
+          <form id="site-form" autocomplete="off">
+            <label>网盘名称</label>
+            <input type="text" id="cfg-site-name" placeholder="Sixteen网盘" required />
+            <label>总存储空间上限（MB）</label>
+            <input type="number" id="cfg-quota-mb" min="1" step="1" required />
+            <div class="field-hint">10240 MB = 10 GB（Cloudflare R2 免费额度）</div>
+            <label>单文件上传上限（MB）</label>
+            <input type="number" id="cfg-max-file-mb" min="1" step="1" required />
+            <div class="field-hint">大于 50 MB 自动启用 R2 分片上传，突破 100 MB 限制</div>
+            <div class="mt16">
+              <button type="submit" class="btn btn-primary" id="btn-save-site">保存系统配置</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+  </main>
 </div>
+
 <script src="/js/common.js"></script>
 <script src="/js/pwd-toggle.js"></script>
 <script src="/js/drive.js"></script>

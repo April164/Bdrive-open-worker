@@ -18,61 +18,48 @@
 <body>
 <div class="auth-wrap">
   <div class="card auth-card">
-    <div class="brand"><img class="logo" src="/icons/logo.svg" alt="Sixteen网盘" /><span>Sixteen网盘</span></div>
-    <div class="sub" id="subtitle">登录到 Sixteen网盘</div>
-    <form id="auth-form" autocomplete="on">
-      <label>邮箱</label>
-      <input type="email" id="email" placeholder="you@example.com" required />
-      <label>密码</label>
-      <input type="password" id="password" placeholder="请输入密码" minlength="6" required />
-      <div id="name-field" style="display:none">
-        <label>昵称（选填）</label>
-        <input type="text" id="name" placeholder="如何称呼你" />
-      </div>
-      <button class="btn btn-primary" id="submit-btn" type="submit">登录</button>
-    </form>
-    <div class="auth-switch">
-      <span id="switch-text">还没有账号？</span>
-      <a href="javascript:void(0)" id="switch-link">立即注册</a>
+    <div class="brand">
+      <img class="logo" src="/icons/logo.svg" alt="Sixteen网盘" />
+      <span id="login-brand">Sixteen网盘</span>
     </div>
+    <div class="sub">私人网盘 · 管理员登录</div>
+    <form id="auth-form" autocomplete="on">
+      <label>用户名</label>
+      <input type="text" id="username" placeholder="请输入用户名" autocomplete="username" required autofocus />
+      <label>密码</label>
+      <input type="password" id="password" placeholder="请输入密码" autocomplete="current-password" required />
+      <button class="btn btn-primary" id="submit-btn" type="submit">登录进入网盘</button>
+    </form>
   </div>
 </div>
 <script src="/js/common.js"></script>
 <script>
-  let mode = 'login';
   const redirect = qparam('redirect') || '/drive.html';
   const form = document.getElementById('auth-form');
-  const nameField = document.getElementById('name-field');
-  const subtitle = document.getElementById('subtitle');
   const btn = document.getElementById('submit-btn');
-  const switchText = document.getElementById('switch-text');
-  const switchLink = document.getElementById('switch-link');
 
-  switchLink.addEventListener('click', () => {
-    mode = mode === 'login' ? 'register' : 'login';
-    const isReg = mode === 'register';
-    nameField.style.display = isReg ? 'block' : 'none';
-    subtitle.textContent = isReg ? '创建你的网盘账号' : '登录到 Sixteen网盘';
-    btn.textContent = isReg ? '注册并登录' : '登录';
-    switchText.textContent = isReg ? '已有账号？' : '还没有账号？';
-    switchLink.textContent = isReg ? '去登录' : '立即注册';
-  });
+  // 同步站点名称
+  api('/auth/site').then((d) => {
+    if (d && d.site_name) {
+      document.title = '登录 · ' + d.site_name;
+      const b = document.getElementById('login-brand');
+      if (b) b.textContent = d.site_name;
+    }
+  }).catch(() => {});
 
   // 已登录直接跳转
   getMe().then((me) => { if (me) location.replace(redirect); });
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const email = document.getElementById('email').value.trim();
+    const username = document.getElementById('username').value.trim();
     const password = document.getElementById('password').value;
-    const name = document.getElementById('name').value.trim();
+    if (!username || !password) return toast('请输入用户名和密码', 'error');
     btn.disabled = true;
     try {
-      const payload = { email, password };
-      if (mode === 'register') payload.name = name;
-      await api('/auth/' + mode, { method: 'POST', body: payload });
-      toast(mode === 'register' ? '注册成功' : '登录成功', 'success');
-      setTimeout(() => location.replace(redirect), 400);
+      await api('/auth/login', { method: 'POST', body: { username, password } });
+      toast('登录成功', 'success');
+      setTimeout(() => location.replace(redirect), 300);
     } catch (err) {
       toast(err.message, 'error');
       btn.disabled = false;
