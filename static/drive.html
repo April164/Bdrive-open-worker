@@ -41,7 +41,7 @@
           <button type="button" class="vt-btn" data-view="list" title="列表视图">☰ 列表</button>
           <button type="button" class="vt-btn" data-view="grid" title="图标视图">▦ 图标</button>
         </div>
-        <input type="text" id="search" placeholder="搜索文件名…" style="width:200px" />
+        <input type="search" id="search" name="drive_file_search" placeholder="搜索文件名…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" readonly onfocus="this.removeAttribute('readonly')" style="width:200px" />
       </div>
 
       <div id="upload-slot"></div>
@@ -94,13 +94,13 @@
           <p class="small muted" style="margin:0 0 10px">验证当前密码即可直接修改用户名与登录密码。</p>
           <form id="account-form" autocomplete="off">
             <label>当前密码（必填）</label>
-            <input type="password" id="acc-cur-pwd" placeholder="请输入当前密码" required />
+            <input type="password" id="acc-cur-pwd" autocomplete="new-password" placeholder="请输入当前密码" required />
             <label>用户名</label>
-            <input type="text" id="acc-username" placeholder="2-64 位，不含空格" required />
+            <input type="text" id="acc-username" autocomplete="off" placeholder="2-64 位，不含空格" required />
             <label>新密码（留空则保持原密码不变）</label>
-            <input type="password" id="acc-new-pwd" placeholder="至少 4 位" />
+            <input type="password" id="acc-new-pwd" autocomplete="new-password" placeholder="至少 4 位" />
             <label>确认新密码</label>
-            <input type="password" id="acc-new-pwd2" placeholder="再次输入新密码" />
+            <input type="password" id="acc-new-pwd2" autocomplete="new-password" placeholder="再次输入新密码" />
             <div class="mt16">
               <button type="submit" class="btn btn-primary" id="btn-save-account">保存账号密码</button>
             </div>
